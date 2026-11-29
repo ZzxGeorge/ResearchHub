@@ -102,6 +102,8 @@ def related(s, node_id):
 
 def search_nodes(s, query='', kind=None, tag=None, since=None, until=None, deleted=False, limit=100, offset=0, sort='updated', status=None, year=None, importance=None, direction=None, incomplete=False, paper_id=None, include_scoped=False):
     stmt = select(Node).where(Node.deleted==deleted)
+    # Retired words remain exportable archives, not rows in the current UI's search/trash.
+    if kind!='vocabulary':stmt=stmt.where(Node.kind!='vocabulary')
     if paper_id: stmt = stmt.where(Node.scope_paper_id==paper_id)
     elif not include_scoped: stmt = stmt.where(Node.scope_paper_id.is_(None))
     if kind: stmt = stmt.where(Node.kind==kind)

@@ -112,7 +112,7 @@ bash scripts/start.sh --workspace "$HOME/ResearchWorkspace"
 ```text
 ResearchWorkspace/
 ├── workspace.json           # 非敏感格式配置
-├── database/hub.sqlite3     # 元数据、关系、索引、复习与历史
+├── database/hub.sqlite3     # 元数据、关系、索引、批注与历史档案
 ├── literature/notes/        # 各论文的独立 Markdown 版本
 ├── literature/papers/       # PDF
 ├── vocabulary/
@@ -144,7 +144,7 @@ backend/app/              FastAPI API、Pydantic 协议、SQLAlchemy 模型、�
 backend/migrations/       Alembic 数据库版本
 backend/tests/            API 与服务验收、故障注入、恢复与安全测试
 desktop/                  Electron 窗口、受控 IPC、进程管理与安装配置
-frontend/src/             React 界面、知识编辑器、导入、图谱、复习
+frontend/src/             React 界面、知识编辑器、导入、图谱和论文阅读
 frontend/tests/           Markdown 安全 / 公式与自动保存竞态测试
 schemas/                  由代码生成的 v1 JSON Schema
 examples/                 可选且明确标注的验收示例

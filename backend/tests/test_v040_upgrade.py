@@ -42,6 +42,7 @@ app.state.workspace.engine.dispose()
     app=create_app(workspace)
     with TestClient(app,base_url='http://127.0.0.1') as c:
         assert c.get('/api/nodes?kind=vocabulary').json()['total']==0
+        assert all(n['kind']!='vocabulary' for n in c.get('/api/nodes?deleted=true').json()['items'])
         assert c.get('/api/sources/'+before['orphan']).status_code==404
         source=c.get('/api/sources/'+before['keep']).json()
         assert source['annotation']['category']=='important' and source['annotation']['markdown']=='Keep this $x^2$ explanation'
