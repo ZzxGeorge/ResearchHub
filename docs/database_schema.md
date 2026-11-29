@@ -61,3 +61,11 @@ Node 增加可空 scope_paper_id 外键：NULL 是全局知识，论文 UUID 是
 Annotation 增加 category（important / english / mathematics / algorithm / conclusion / question / custom）与 provenance（paper / personal / ai / external），不依赖颜色来判断分类。旧分类按标签迁移，自定义标签不被强行改变。
 
 独立词汇模块按用户最新要求停用。0004 先沿用自动完整备份，再软删除旧词汇和仅服务于旧词汇的空位置标记，不删除 Markdown、修订、关系、PDF 或复习档案。旧 v1 词汇数组转成论文英语文字笔记；没有可靠选区时不伪造坐标。旧版关于词库/闪卡的说明仅描述历史数据，不代表 v0.4 的活动功能。
+
+## v0.4.2 / Alembic 0005
+
+- paper_folders：UUID、名称/归一化名称、说明、独立版本、软删除和时间戳。活动名称唯一，回收站中的同名项可保留。
+- paper_folder_memberships：(folder_id, paper_id) 联合主键，position 与创建时间；同一论文可属于多个文件夹，顺序按文件夹独立保存。
+- paper_folder_states：每篇论文的独立归类版本；归类不增加论文正文版本，不改写 Markdown 修订。
+
+新表为纯增量迁移，已有节点、笔记、附件、批注及阅读位置不变。软删除文件夹保留成员，取消勾选仅解除指定活动成员关系。ZIP 包含完整 SQLite 表，完整 JSON 导出追加对应三类记录；reading-summary v1 不变。

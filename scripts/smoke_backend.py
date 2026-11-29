@@ -49,6 +49,11 @@ def main():
         assert json.load(request('/api/nodes?q=BPTT'))['total']>=5
         # Exercise new migrations, modules and Markdown resources inside the frozen executable.
         paper=json.load(request('/api/nodes',{'kind':'paper','title':'Public packaged reading fixture'}))
+        folders=[json.load(request('/api/paper-folders',{'name':name})) for name in ['Packaged topic','Packaged reading chain']]
+        membership=json.load(request('/api/papers/'+paper['id']+'/folders',{'folder_ids':[f['id'] for f in folders],'expected_version':0},method='PUT'))
+        assert len(membership['folder_ids'])==2
+        assert json.load(request('/api/nodes?kind=paper&sort=folder&folder_id='+folders[0]['id']))['items'][0]['id']==paper['id']
+        assert json.load(request('/api/export/json'))['paper_folder_memberships'][0]['paper_id']==paper['id']
         boundary='ResearchHubPublicFixture'
         pdf=(ROOT/'.artifacts/中文论文阅读验收.pdf').read_bytes()
         payload=('--'+boundary+'\r\nContent-Disposition: form-data; name="file"; filename="public.pdf"\r\nContent-Type: application/pdf\r\n\r\n').encode()+pdf+('\r\n--'+boundary+'--\r\n').encode()

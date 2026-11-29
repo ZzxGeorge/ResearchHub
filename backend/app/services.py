@@ -3,7 +3,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import select, text, or_
 from fastapi import HTTPException
-from .models import Node, Revision, Relation, ReviewState, ReviewLog, ImportReceipt, Category, Attachment
+from .models import Node, Revision, Relation, ReviewState, ReviewLog, ImportReceipt, Category, Attachment, PaperFolder, PaperFolderMembership
 from .schemas import NodeInput, ImportBundle, SYMMETRIC, normalize
 from .workspace import now, uid, dumps, sha
 
@@ -100,13 +100,15 @@ def related(s, node_id):
             result.append({**relation_dict(r),'node':node_dict(other),'direction':'symmetric' if r.type in SYMMETRIC else ('outgoing' if r.source==node_id else 'incoming')})
     return result
 
-def search_nodes(s, query='', kind=None, tag=None, since=None, until=None, deleted=False, limit=100, offset=0, sort='updated', status=None, year=None, importance=None, direction=None, incomplete=False, paper_id=None, include_scoped=False):
+def search_nodes(s, query='', kind=None, tag=None, since=None, until=None, deleted=False, limit=100, offset=0, sort='updated', status=None, year=None, importance=None, direction=None, incomplete=False, paper_id=None, include_scoped=False, folder_id=None, unfiled=False):
     stmt = select(Node).where(Node.deleted==deleted)
     # Retired words remain exportable archives, not rows in the current UI's search/trash.
     if kind!='vocabulary':stmt=stmt.where(Node.kind!='vocabulary')
     if paper_id: stmt = stmt.where(Node.scope_paper_id==paper_id)
     elif not include_scoped: stmt = stmt.where(Node.scope_paper_id.is_(None))
     if kind: stmt = stmt.where(Node.kind==kind)
+    if folder_id:stmt=stmt.where(Node.kind=='paper',Node.id.in_(select(PaperFolderMembership.paper_id).where(PaperFolderMembership.folder_id==folder_id)))
+    if unfiled:stmt=stmt.where(Node.kind=='paper',Node.id.not_in(select(PaperFolderMembership.paper_id).join(PaperFolder,PaperFolder.id==PaperFolderMembership.folder_id).where(PaperFolder.deleted==False)))
     if status: stmt = stmt.where(Node.status==status)
     if since: stmt = stmt.where(Node.updated_at>=since)
     if until: stmt = stmt.where(Node.updated_at<=until+'T23:59:59.999999+00:00')
@@ -126,10 +128,15 @@ def search_nodes(s, query='', kind=None, tag=None, since=None, until=None, delet
         if incomplete and (n.kind!='vocabulary' or (m.get('meaning') or '').strip() or (m.get('contextual_meaning') or '').strip()): return False
         return (not tag or tag in json.loads(n.tags_json)) and (not year or m.get('year')==year) and (not importance or m.get('importance')==importance) and (not direction or direction in m.get('directions',[]))
     rows = [n for n in rows if matches(n)]
-    rows.sort(key=(lambda n: normalize(n.title)) if sort=='title' else ((lambda n:json.loads(n.metadata_json).get('year') or 0) if sort=='year' else (lambda n:n.updated_at)), reverse=sort!='title')
+    positions={m.paper_id:m.position for m in s.scalars(select(PaperFolderMembership).where(PaperFolderMembership.folder_id==folder_id))} if folder_id and sort=='folder' else {}
+    rows.sort(key=(lambda n:(positions.get(n.id,0),n.created_at,n.id)) if folder_id and sort=='folder' else (lambda n: normalize(n.title)) if sort=='title' else ((lambda n:json.loads(n.metadata_json).get('year') or 0) if sort=='year' else (lambda n:n.updated_at)), reverse=sort not in ['title','folder'])
     items=[]
-    for n in rows[offset:offset+limit]:
+    page=rows[offset:offset+limit];paper_folders={}
+    for pid,fid,name in s.execute(select(PaperFolderMembership.paper_id,PaperFolder.id,PaperFolder.name).join(PaperFolder,PaperFolder.id==PaperFolderMembership.folder_id).where(PaperFolderMembership.paper_id.in_([n.id for n in page if n.kind=='paper']),PaperFolder.deleted==False).order_by(PaperFolder.normalized_name)):
+        paper_folders.setdefault(pid,[]).append({'id':fid,'name':name})
+    for n in page:
         item=node_dict(n)
+        if n.kind=='paper':item['folders']=paper_folders.get(n.id,[])
         if n.scope_paper_id:
             owner=s.get(Node,n.scope_paper_id)
             item['scope_paper_title']=owner.title if owner else ''
@@ -298,6 +305,9 @@ def merge_nodes(s, ws, source_id, target_id, source_version, target_version):
     if source.kind=='vocabulary': raise HTTPException(422,'已有词汇含复习历史，请通过导入附加新语境，暂不支持合并两个独立复习队列')
     incoming = NodeInput(**{k:v for k,v in node_dict(source,ws).items() if k in NodeInput.model_fields})
     save_node(s,ws,merge_data(ws,target,incoming),target)
+    if source.kind=='paper':
+        from .paper_folders import inherit_folders
+        inherit_folders(s,source_id,target_id)
     from .models import SourceLink
     for source_link in s.scalars(select(SourceLink).where(SourceLink.node_id==source_id)):
         if not s.get(SourceLink,(source_link.anchor_id,target_id)):
@@ -308,6 +318,9 @@ def merge_nodes(s, ws, source_id, target_id, source_version, target_version):
         if a!=b and not get_node(s,a,True).deleted and not get_node(s,b,True).deleted:
             add_relation(s,a,b,r.type,r.description,r.evidence)
     source.deleted=True; source.updated_at=now(); source.version+=1
+    if source.kind=='paper':
+        from .paper_folders import touch_paper_folders
+        touch_paper_folders(s,source.id)
     index_node(s,ws,source)
     return node_dict(target,ws)
 

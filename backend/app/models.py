@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Integer, Text, Boolean, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, String, Integer, Text, Boolean, ForeignKey, UniqueConstraint, Index, text
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
@@ -145,3 +145,27 @@ class PaperReadingState(Base):
     paper_id = Column(String, ForeignKey('nodes.id'), primary_key=True)
     data_json = Column(Text, nullable=False)
     updated_at = Column(String, nullable=False)
+
+class PaperFolder(Base):
+    __tablename__ = 'paper_folders'
+    id = Column(String, primary_key=True)
+    name = Column(Text, nullable=False)
+    normalized_name = Column(Text, nullable=False)
+    description = Column(Text, nullable=False, default='')
+    version = Column(Integer, nullable=False, default=1)
+    deleted = Column(Boolean, nullable=False, default=False)
+    created_at = Column(String, nullable=False)
+    updated_at = Column(String, nullable=False)
+    __table_args__ = (Index('uq_paper_folders_active_name', 'normalized_name', unique=True, sqlite_where=text('deleted = 0')),)
+
+class PaperFolderMembership(Base):
+    __tablename__ = 'paper_folder_memberships'
+    folder_id = Column(String, ForeignKey('paper_folders.id'), primary_key=True)
+    paper_id = Column(String, ForeignKey('nodes.id'), primary_key=True, index=True)
+    position = Column(Integer, nullable=False)
+    created_at = Column(String, nullable=False)
+
+class PaperFolderState(Base):
+    __tablename__ = 'paper_folder_states'
+    paper_id = Column(String, ForeignKey('nodes.id'), primary_key=True)
+    version = Column(Integer, nullable=False, default=1)

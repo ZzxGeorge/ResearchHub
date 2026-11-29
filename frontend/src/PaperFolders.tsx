@@ -1,0 +1,38 @@
+import {useEffect,useRef,useState} from 'react';
+import {Folder,FolderPlus,Pencil,Trash2,X} from 'lucide-react';
+import {api,post} from './api';
+import './folders.css';
+
+export type PaperFolder={id:string;name:string;description:string;version:number;deleted:boolean;count:number};
+export type FolderCatalog={items:PaperFolder[];paper_count:number;unfiled_count:number};
+type FolderMembership={paper_id:string;version:number;folder_ids:string[]};
+
+export function FolderSidebar({catalog,archived,selected,onSelect,onChanged,onError}:{catalog:FolderCatalog;archived:PaperFolder[];selected:string;onSelect:(id:string)=>void;onChanged:()=>void;onError:(e:unknown)=>void}){
+ const [editing,setEditing]=useState<PaperFolder|null|undefined>(undefined),[name,setName]=useState(''),[description,setDescription]=useState(''),[busy,setBusy]=useState(false);
+ const working=useRef(false);
+ function edit(folder:PaperFolder|null){setEditing(folder);setName(folder?.name||'');setDescription(folder?.description||'');}
+ async function save(){if(working.current)return;working.current=true;setBusy(true);try{if(editing)await api('/paper-folders/'+editing.id,{method:'PUT',body:JSON.stringify({name,description,expected_version:editing.version})});else await post('/paper-folders',{name,description});setEditing(undefined);onChanged();}catch(e){onError(e);}finally{working.current=false;setBusy(false);}}
+ async function trash(folder:PaperFolder){if(!confirm('将文件夹「'+folder.name+'」移入文件夹回收站？论文、PDF、笔记和归类关系均保留，可恢复。'))return;if(working.current)return;working.current=true;setBusy(true);try{await api('/paper-folders/'+folder.id+'?expected_version='+folder.version,{method:'DELETE'});if(selected===folder.id)onSelect('all');onChanged();}catch(e){onError(e);}finally{working.current=false;setBusy(false);}}
+ const active=catalog.items.find(f=>f.id===selected);
+ return <aside className="folder-sidebar" aria-label="文献文件夹"><div className="folder-heading"><h2><Folder size={18}/> 文献文件夹</h2><button className="icon-button" title="新建文件夹" disabled={busy} onClick={()=>edit(null)}><FolderPlus size={18}/></button></div>
+ <button className={'folder-choice '+(selected==='all'?'active':'')} onClick={()=>onSelect('all')}>全部文献 <span>{catalog.paper_count}</span></button><button className={'folder-choice '+(selected==='unfiled'?'active':'')} onClick={()=>onSelect('unfiled')}>未归类 <span>{catalog.unfiled_count}</span></button>
+ <div className="folder-list">{catalog.items.map(folder=><button className={'folder-choice '+(selected===folder.id?'active':'')} key={folder.id} title={folder.description||folder.name} onClick={()=>onSelect(folder.id)}><Folder size={15}/><span className="folder-name">{folder.name}</span><small>{folder.count}</small></button>)}</div>
+ {!catalog.items.length&&<p className="muted small">按主题、相关思路或入门链路新建文件夹。一篇论文可放入多个文件夹。</p>}
+ {active&&<div className="folder-details"><strong>{active.name}</strong>{active.description&&<p>{active.description}</p>}<div className="actions"><button className="ghost" disabled={busy} onClick={()=>edit(active)}><Pencil size={13}/> 编辑文件夹</button><button className="ghost danger" disabled={busy} onClick={()=>void trash(active)}><Trash2 size={13}/> 移入回收站</button></div></div>}
+ {editing!==undefined&&<form className="folder-form" onSubmit={e=>{e.preventDefault();void save();}}><label>文件夹名称<input aria-label="文件夹名称" autoFocus maxLength={100} value={name} onChange={e=>setName(e.target.value)} disabled={busy}/></label><label>说明 / 阅读目标<textarea aria-label="文件夹说明" maxLength={2000} value={description} onChange={e=>setDescription(e.target.value)} disabled={busy}/></label><div className="actions"><button disabled={busy||!name.trim()}>{editing?'保存文件夹':'创建文件夹'}</button><button type="button" className="ghost" disabled={busy} onClick={()=>setEditing(undefined)}>取消</button></div></form>}
+ {archived.length>0&&<details className="folder-trash"><summary>文件夹回收站 · {archived.length}</summary>{archived.map(folder=><div key={folder.id}><span>{folder.name}</span><button className="ghost" disabled={busy} onClick={async()=>{if(working.current)return;working.current=true;setBusy(true);try{await post('/paper-folders/'+folder.id+'/restore?expected_version='+folder.version,{});onChanged();}catch(e){onError(e);}finally{working.current=false;setBusy(false);}}}>恢复</button></div>)}</details>}
+ </aside>;
+}
+
+export function PaperFolderManager({paperId,title,onClose,onSaved,onError}:{paperId:string;title:string;onClose:()=>void;onSaved:()=>void;onError:(e:unknown)=>void}){
+ const [catalog,setCatalog]=useState<PaperFolder[]>([]),[selected,setSelected]=useState<string[]>([]),[version,setVersion]=useState<number|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[newName,setNewName]=useState('');
+ const working=useRef(false);
+ async function load(){setLoading(true);setError('');try{const [folders,state]=await Promise.all([api<FolderCatalog>('/paper-folders'),api<FolderMembership>('/papers/'+paperId+'/folders')]);setCatalog(folders.items);setSelected(state.folder_ids);setVersion(state.version);}catch(e){setError(String(e));onError(e);}finally{setLoading(false);}}
+ useEffect(()=>{void load();},[paperId]);
+ async function save(){if(working.current||version===null)return;working.current=true;setBusy(true);setError('');try{await api('/papers/'+paperId+'/folders',{method:'PUT',body:JSON.stringify({folder_ids:selected,expected_version:version})});onSaved();}catch(e){setError(String(e));onError(e);}finally{working.current=false;setBusy(false);}}
+ async function create(){if(working.current||!newName.trim())return;working.current=true;setBusy(true);try{const folder=await post<PaperFolder>('/paper-folders',{name:newName.trim()});setCatalog(rows=>[...rows,folder]);setSelected(ids=>[...ids,folder.id]);setNewName('');}catch(e){setError(String(e));onError(e);}finally{working.current=false;setBusy(false);}}
+ return <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget&&!busy)onClose();}}><section role="dialog" aria-modal="true" aria-label="管理论文文件夹" className="modal folder-modal"><div className="modal-heading"><h2>归入文件夹</h2><button className="icon-button" title="关闭文件夹选择" disabled={busy} onClick={onClose}><X size={18}/></button></div><p className="folder-paper-title">{title}</p><p className="muted small">可勾选多个文件夹。这里只调整归类，原论文、PDF、总结和批注共用同一份。</p>
+ {loading?<p>正在载入文件夹…</p>:<><div className="folder-checkboxes">{catalog.map(folder=><label key={folder.id} className="folder-checkbox"><input type="checkbox" checked={selected.includes(folder.id)} disabled={busy} onChange={e=>setSelected(ids=>e.target.checked?[...ids,folder.id]:ids.filter(id=>id!==folder.id))}/><Folder size={17}/><span><strong>{folder.name}</strong>{folder.description&&<small>{folder.description}</small>}</span></label>)}{!catalog.length&&<p className="muted">还没有文件夹，可以在下方新建。</p>}</div><div className="folder-quick-create"><input aria-label="新文件夹名称" placeholder="新文件夹名称" maxLength={100} value={newName} disabled={busy} onChange={e=>setNewName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();void create();}}}/><button className="secondary" disabled={busy||!newName.trim()} onClick={()=>void create()}><FolderPlus size={15}/> 新建并勾选</button></div></>}
+ {error&&<p role="alert" className="notice error">{error}<button disabled={busy} onClick={()=>{if(confirm('重新载入最新归类？当前未保存的勾选会被替换。'))void load();}}>重新载入</button></p>}
+ <div className="modal-actions"><span className="muted small">已选 {selected.length} 个文件夹</span><button className="secondary" disabled={busy} onClick={onClose}>取消</button><button disabled={loading||busy||version===null} onClick={()=>void save()}>{busy?'正在保存…':'保存归类'}</button></div></section></div>;
+}
