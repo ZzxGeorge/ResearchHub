@@ -23,3 +23,12 @@ v0.3.0 使用 Alembic `0003`（父版本 `0002`），保留既有统一 Node、�
 完整 JSON 导出新增 reading_data_version、source_anchors、source_links、annotations、annotation_revisions、paper_reading_states，包含批注正文和修订正文；ZIP 备份包含引用的所有文件。恢复检查校验和、外键、迁移版本及文件引用。JSON 导出是快照，不是 v1 总结导入格式；整库迁移使用 ZIP。
 
 论文笔记插入先保存/关联来源，再操作最新客户端正文，由现有 Node 乐观版本自动保存处理，不能用一次服务器旧正文覆盖用户未保存的编辑。阅读草稿用独立序列化写队列和本机缓存；离开页面前等待保存结果。多窗口同时修改论文笔记会触发版本冲突；阅读 UI 状态为单窗口使用的最后写入值，不支持多人协作。
+
+
+## v0.4 迁移 0004 与知识范围
+
+Node 增加可空 scope_paper_id 外键：NULL 是全局知识，论文 UUID 是该论文专属的数学/算法笔记。统一使用原有 NodeInput、save_node、不可变 Markdown 与 Revision；跨范围合并拒绝，整理至全局只复制/追加，不删除本篇原记录。父论文进入回收站后本篇知识隐藏，恢复后重新可用。
+
+Annotation 增加 category（important / english / mathematics / algorithm / conclusion / question / custom）与 provenance（paper / personal / ai / external），不依赖颜色来判断分类。旧分类按标签迁移，自定义标签不被强行改变。
+
+独立词汇模块按用户最新要求停用。0004 先沿用自动完整备份，再软删除旧词汇和仅服务于旧词汇的空位置标记，不删除 Markdown、修订、关系、PDF 或复习档案。旧 v1 词汇数组转成论文英语文字笔记；没有可靠选区时不伪造坐标。旧版关于词库/闪卡的说明仅描述历史数据，不代表 v0.4 的活动功能。

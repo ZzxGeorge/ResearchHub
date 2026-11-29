@@ -38,3 +38,15 @@ Annotation Markdown is authoritative on disk with immutable revision paths; SQLi
 Capture drafts / reading layout use separate paper_reading_states, never overwrite per-attachment positions. Use the latest client note body when inserting quotes; preserve optimistic note revisions, drafts and native workspace-scoped caches. Source resolve verifies attachment ownership, existence and actual SHA256. No PDF scripts, eval, OCR or remote AI service.
 
 Additional checks: backend/tests/test_reading.py; frontend/tests/reading.test.tsx and pdf-geometry.test.ts. UI QA must use generated public fixtures and an isolated workspace. Test installed Electron in standard Programs directory; do not weaken the sandbox for QA. Document browser checks separately from actual Electron checks.
+
+## Reading workflow v0.4 (supersedes standalone vocabulary UI)
+
+The user's 2026-11-29 request retires standalone vocabulary and flashcards. English is Annotation.category=english; important yellow highlighting and note excerpts share one capture flow. Do not reintroduce vocabulary navigation, cards, creation APIs or review queues. Keep the legacy vocabulary kind/metadata in interchange v1 and archive tables for compatibility; imports convert vocabulary entries to paper English notes without inventing PDF geometry.
+
+Migration 0004 soft-deletes existing vocabulary nodes only after the standard automatic complete backup, preserving files, revisions, relations and SM-2 history. Never physically purge user data. Normalize legacy vocabulary/note drafts from DB and native cache without losing text. Reset retired-word-only anchor references when creating a fresh English highlight and revalidate the PDF hash.
+
+Mathematics and algorithms have global Nodes (scope_paper_id NULL) plus independent per-paper Nodes (scope_paper_id paper UUID). Reuse existing save_node / revisions / metadata. Global collection lists exclude local scope by default; global search may include both with scope labels. Parent-paper trash hides its local knowledge; restore makes it accessible again. Scope ownership is not a removable semantic relation. Cross-paper append or destructive cross-scope merge is rejected. Publishing to global copies/appends while retaining the local original and optimistic versions.
+
+Keep annotation categories independent from customizable colors and labels; provenance must distinguish paper/personal/AI/external. Important-note capture records the source/highlight atomically and inserts into the latest client note draft. Existing global math/algorithm data and links are retained; copying to local scope is explicit.
+
+Additional acceptance: backend/tests/test_v040_upgrade.py verifies actual v0.3 backups/archives. Current tests: backend 38, frontend 17, desktop policy 3. Tests use public isolated data; actual authorized word cleanup is a separate upgrade after verification. Never seed or experiment in the user's workspace.

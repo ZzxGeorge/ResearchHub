@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {api} from './api';
 import {desktop} from './desktop';
-import {defaultReading,type ReadingWorkspace} from './reading';
+import {defaultReading,normalizeReadingState,type ReadingWorkspace} from './reading';
 
 export function useReadingWorkspace(paperId:string|null,onError:(e:unknown)=>void){
  const [state,setState]=useState<ReadingWorkspace>(defaultReading),[ready,setReady]=useState(!paperId);
@@ -21,7 +21,7 @@ export function useReadingWorkspace(paperId:string|null,onError:(e:unknown)=>voi
   void(async()=>{try{const remote=await api<ReadingWorkspace>('/papers/'+paperId+'/reading-workspace');if(!live)return;let cached:string|null=localStorage.getItem(key);try{cached=await desktop?.readCache(key)||cached;}catch(e){onError(e);}if(!live)return;
    let value={...defaultReading,...remote};saved.current=JSON.stringify(value);
    if(cached)try{const parsed=JSON.parse(cached);if(parsed&&['note','pdf','split'].includes(parsed.mode))value={...value,...parsed};}catch{}
-   latest.current=value;setState(value);loaded.current=true;setReady(true);if(JSON.stringify(value)!==saved.current)void flushRef.current();
+   value=normalizeReadingState(value);latest.current=value;setState(value);loaded.current=true;setReady(true);if(JSON.stringify(value)!==saved.current)void flushRef.current();
   }catch(e){onError(e);}})();
   const leave=()=>void flushRef.current(true);window.addEventListener('pagehide',leave);
   return()=>{live=false;clearTimeout(timer.current);void flushRef.current(true);window.removeEventListener('pagehide',leave);};

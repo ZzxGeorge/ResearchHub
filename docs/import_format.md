@@ -54,12 +54,12 @@ question_type：english / mathematics / algorithm / code / experiment / research
 
 source、target 为本导入包 key；type 是规定的十种关系之一；description 和 evidence 是可选说明 / 页码证据。禁止自关联和悬空引用。外部已有条目可在本包声明一个 Entry，预览中选择合并或跳过并映射到该条目，再引用其 key。
 
-每个成功导入的非论文条目自动建立 derived_from 指向本包论文，因此词汇第二次来自另一篇论文时能保留多个来源。显式重复边会合并说明与证据。
+每个成功导入的非论文条目自动建立 derived_from 指向本包论文，数学与算法等知识会保留论文来源。英语直接保存到本篇笔记。显式重复边会合并说明与证据。
 
 ## 预览与提交
 
 1. `/api/import/preview` 接收整个 ImportBundle，校验集合类型、key、状态和关系引用，返回每个条目的候选项、版本、元数据与正文。
-2. UI 为精确 DOI / arXiv、显式 UUID、相同词汇+词性+词义提供合并建议。相同标题或词义不确定项默认新增，用户可自行调整。
+2. UI 为精确 DOI / arXiv、显式 UUID提供合并建议。相同标题或词义不确定项默认新增，用户可自行调整。
 3. `/api/import/commit` 接收 `{bundle, decisions}`。decisions 的键必须等于全部 Entry key；每个值包含 action=new/merge/skip。merge 必须含 target_id 和 expected_version；skip 可以携带目标映射以保留关系。
 4. 提交前校验所有目标版本。在一个事务中保存所有节点、关系、搜索索引和导入收据。Markdown 先安全写入新版本，失败则数据库回滚，旧版本仍可读。
 5. 相同规范化导入 JSON 的 SHA256 已存在时返回原报告。幂等按内容判断；修改内容后重新预览并明确选择合并，避免无意新增。
@@ -68,9 +68,7 @@ source、target 为本导入包 key；type 是规定的十种关系之一；desc
 
 ## 示例演示
 
-用独立新数据目录启动应用，粘贴或选择 `examples/reading_summary.json`。预览 7 个条目，首次全部新增。确认后创建 1 论文、1 词汇、2 数学、1 算法、1 想法、1 问题，并建立来源和显式关系。搜索 BPTT 会命中多个知识库。再次导入相同文件，返回原报告且数量不变。
-
-验证 posterior 多来源：复制示例，修改 paper.title 和词汇 sources / examples；其他知识选跳过，论文选新增，posterior 选择合并并检查词义；确认后该词汇能看到两篇来源论文，复习历史保留。
+在独立测试目录导入 examples/reading_summary.json。界面预览 7 项，默认创建 6 个节点、保存 1 条论文英语笔记；数学与算法属于本篇，其他条目沿用既有知识类型。再次导入相同文件不重复写入。
 
 ## 异常处理
 
@@ -89,6 +87,10 @@ source、target 为本导入包 key；type 是规定的十种关系之一；desc
 未来协议升级必须保留旧 Schema 或提供明确迁移器；不能静默将未知版本当作当前版本。
 
 
-## v0.3 阅读中收集与总结导入
+## v0.4 阅读中收集与总结导入
 
-原 v1 Schema 保持字节级兼容。使用 [交互阅读后导入示例](../examples/interactive_reading_v1.json) 练习：先手动收集同名词汇，再预览并明确选择合并。精确 SourceAnchor 与复习历史由本机保留；不要让 ChatGPT 生成坐标、附件 UUID 或哈希。导入正文用标题区分 AI 辅助解释与个人笔记。整库数据含新阅读实体的迁移使用 ZIP 备份，不把快照 JSON 当成阅读总结 v1。
+v1 Schema 保持兼容。vocabulary 数组不再创建词汇：释义、语境、例句、标签与原字段写入论文英语笔记。没有 PDF 坐标时不伪造高亮。数学和算法默认创建本篇独立条目；明确选择已有候选时，请核对其属于全局还是本篇。跨论文专属条目不能作为写入目标。
+
+使用 [交互阅读后导入示例](../examples/interactive_reading_v1.json)，预览仍为 7 项；默认实际创建 6 个知识条目，其中 2 个数学和 1 个算法属于本篇，并保存 1 条英语笔记。相同文件重复提交仍返回原报告。
+
+旧版下方/上方关于独立词汇与复习的字段解释仅描述 v1 文件格式，已被本节的 v0.4 导入行为替代。整库迁移仍使用 ZIP，不能将全库快照 JSON 当成阅读总结导入。

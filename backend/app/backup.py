@@ -79,7 +79,7 @@ def restore_backup(archive, target):
             with closing(sqlite3.connect(stage/'database/hub.sqlite3')) as db:
                 if db.execute('PRAGMA integrity_check').fetchone()[0]!='ok' or db.execute('PRAGMA foreign_key_check').fetchall():
                     raise ValueError('数据库完整性校验失败')
-                if db.execute('SELECT version_num FROM alembic_version').fetchone()[0] not in {'0001','0002','0003'}:
+                if db.execute('SELECT version_num FROM alembic_version').fetchone()[0] not in {'0001','0002','0003','0004'}:
                     raise ValueError('备份数据库版本暂不受支持')
                 paths = [r[0] for r in db.execute('SELECT note_path FROM nodes UNION SELECT note_path FROM revisions UNION SELECT path FROM attachments')]
                 tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}

@@ -1,11 +1,12 @@
 export type Kind = 'paper'|'vocabulary'|'mathematics'|'algorithm'|'idea'|'question';
 export type Meta = Record<string, string|number|boolean|string[]|null>;
-export type Node = {id:string;kind:Kind;title:string;status:string;tags:string[];metadata:Meta;version:number;created_at:string;updated_at:string;markdown?:string;relations?:Edge[];attachments?:Attachment[];review?:ReviewState;review_history?:Record<string,string>[]};
+export type Node = {id:string;kind:Kind;title:string;scope_paper_id?:string|null;scope_paper_title?:string;status:string;tags:string[];metadata:Meta;version:number;created_at:string;updated_at:string;markdown?:string;relations?:Edge[];attachments?:Attachment[];review?:ReviewState;review_history?:Record<string,string>[]};
 export type Attachment = {id:string;name:string;media_type:string;size:number;sha256?:string};
 export type Edge = {id:string;source:string;target:string;type:string;description:string;evidence:string;node?:Node;direction?:string};
 export type ReviewState = {version:number;repetitions:number;interval_days:number;ease:string;due_at:string;last_review:string|null;lapses:number};
 export type Category = {id:string;name:string;kind:Kind;parent_id:string|null};
 export const names:Record<Kind,string>={paper:'文献知识库',vocabulary:'科研英语',mathematics:'数学知识库',algorithm:'算法知识库',idea:'科研想法',question:'待办与问题'};
+export const activeKinds:Kind[]=['paper','mathematics','algorithm','idea','question'];
 export const english:Record<Kind,string>={paper:'Literature',vocabulary:'Academic English',mathematics:'Mathematics',algorithm:'Algorithms',idea:'Research Ideas',question:'Tasks & Questions'};
 export const colors:Record<Kind,string>={paper:'#527dbb',vocabulary:'#b67a3d',mathematics:'#8a69c2',algorithm:'#24968a',idea:'#ce8b3f',question:'#be6575'};
 export const states:Record<Kind,string[]>={paper:['to_read','skimmed','reading','completed','archived'],vocabulary:['learning','mastered'],mathematics:['learning','mastered'],algorithm:['learning','mastered'],idea:['inspiration','survey','definition','design','experiment','analysis','writing','completed','paused','rejected'],question:['open','in_progress','resolved','paused']};

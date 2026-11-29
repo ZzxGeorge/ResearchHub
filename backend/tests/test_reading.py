@@ -20,7 +20,7 @@ def source_data(client, title='Two-column paper', page=2):
 
 
 def collect(client, source, **kwargs):
-    data = {'anchor':source, 'node':{'kind':'vocabulary', 'title':'dynamics', 'metadata':{'meaning':'动力学', 'priority':5, 'mastery':3}, 'markdown':'My explanation'}, **kwargs}
+    data = {'anchor':source, 'node':{'kind':'mathematics', 'title':'dynamics', 'metadata':{'meaning':'动力学', 'priority':5, 'mastery':3}, 'markdown':'My explanation'}, **kwargs}
     response = client.post('/api/reading/capture', json=data)
     assert response.status_code == 201, response.text
     return response.json()
@@ -35,7 +35,9 @@ def test_capture_provenance_review_and_bidirectional_collection(client):
     assert '#source/'+anchor['id'] in n['markdown']
     detail = client.get('/api/nodes/'+n['id']).json()
     assert detail['relations'][0]['node']['id'] == source['paper_id']
-    assert [v['id'] for v in client.get('/api/reviews').json()] == [n['id']]
+    assert client.get('/api/reviews').json()==[]
+    assert n['scope_paper_id']==source['paper_id']
+    assert client.get('/api/nodes?kind=mathematics').json()['total']==0
     assert client.get('/api/nodes/'+n['id']+'/sources').json()[0]['id'] == anchor['id']
     collection = client.get('/api/papers/'+source['paper_id']+'/reading').json()
     assert collection['nodes'][0]['id'] == n['id'] and collection['sources'][0]['nodes'][0]['id'] == n['id']
@@ -43,44 +45,38 @@ def test_capture_provenance_review_and_bidirectional_collection(client):
     assert resolved['attachment_id'] == source['attachment_id'] and resolved['available']
 
 
-def test_duplicate_two_papers_preserves_personal_fields_and_sm2(client):
-    first = collect(client, source_data(client, 'First'))
-    n = first['node']
-    assert client.post('/api/reviews/'+n['id'], json={'rating':'good','expected_version':1}).status_code == 200
-    before = client.get('/api/nodes/'+n['id']).json()
-    second = source_data(client, 'Second', 4)
-    preview = client.post('/api/reading/candidates', json={'kind':'vocabulary','title':'Dynamics','metadata':{'sense':'new context'}}).json()
-    assert preview[0]['id'] == n['id'] and preview[0]['review']['repetitions'] == 1
-    assert preview[0]['sources'][0]['paper_title'] == 'First'
-    added = collect(client, second, mode='append', target_id=n['id'], expected_version=n['version'],
-                    node={'kind':'vocabulary','title':'Dynamics','metadata':{'meaning':'新解释','priority':1,'mastery':0},'markdown':'Second application'})
-    after = client.get('/api/nodes/'+n['id']).json()
-    assert after['metadata']['meaning'] == '动力学' and after['metadata']['priority'] == 5 and after['metadata']['mastery'] == 3
-    assert 'My explanation' in after['markdown'] and 'Second application' in after['markdown']
-    assert after['review'] == before['review'] and after['review_history'] == before['review_history']
-    assert len(client.get('/api/nodes/'+n['id']+'/sources').json()) == 2
-    distinct = collect(client, second, node={'kind':'vocabulary','title':'dynamics','metadata':{'sense':'different sense'}})
-    assert distinct['node']['id'] != n['id']
-    # A stale append must not create an orphan source or a new revision.
-    with client.app.state.workspace.Session() as s:
-        count = len(s.scalars(select(SourceAnchor)).all())
-    failed = client.post('/api/reading/capture', json={'anchor':second,'node':{'kind':'vocabulary','title':'dynamics'},'mode':'append','target_id':n['id'],'expected_version':1})
-    assert failed.status_code == 409
-    with client.app.state.workspace.Session() as s:
-        assert len(s.scalars(select(SourceAnchor)).all()) == count
+def test_two_papers_keep_independent_math_notes_and_can_publish_global(client):
+    first=collect(client,source_data(client,'First'))
+    second=collect(client,source_data(client,'Second'))
+    assert first['node']['id']!=second['node']['id']
+    assert first['node']['scope_paper_id']!=second['node']['scope_paper_id']
+    wrong=client.post('/api/reading/capture',json={'anchor_id':second['source']['id'],'node':{'kind':'mathematics','title':'dynamics'},'mode':'append','target_id':first['node']['id'],'expected_version':1})
+    assert wrong.status_code==422
+    published=client.post('/api/nodes/'+first['node']['id']+'/publish-global',json={'expected_version':1}).json()
+    assert published['scope_paper_id'] is None
+    assert client.get('/api/nodes?kind=mathematics').json()['total']==1
+    assert client.get('/api/nodes/'+first['node']['id']).json()['version']==1
+    append=client.post('/api/nodes/'+second['node']['id']+'/publish-global',json={'expected_version':1,'target_id':published['id'],'target_version':1})
+    assert append.status_code==201 and append.json()['version']==2
+    assert len(client.get('/api/nodes/'+published['id']+'/sources').json())==2
+    assert client.get('/api/nodes/'+second['node']['id']).json()['version']==1
+    assert client.post('/api/nodes/'+second['node']['id']+'/publish-global',json={'expected_version':1,'target_id':published['id'],'target_version':1}).status_code==409
 
 
-def test_incomplete_words_stay_out_of_queue_until_completed(client):
-    item = collect(client, source_data(client), node={'kind':'vocabulary','title':'pending'})['node']
-    assert client.get('/api/reviews?due=false').json() == []
-    assert client.get('/api/dashboard').json()['due_vocabulary'] == 0
-    assert client.get('/api/reading/incomplete-vocabulary').json()[0]['id'] == item['id']
-    assert client.post('/api/reviews/'+item['id'], json={'rating':'good','expected_version':1}).status_code == 422
-    update = {k:item[k] for k in ['kind','title','status','tags','metadata','markdown']}
-    update['metadata']['contextual_meaning'] = '语境释义'
-    assert client.put('/api/nodes/'+item['id'], json={**update,'expected_version':item['version']}).status_code == 200
-    assert len(client.get('/api/reviews').json()) == 1
-    assert client.get('/api/reading/incomplete-vocabulary').json() == []
+def test_english_is_annotation_and_important_unifies_note_source(client):
+    data=source_data(client)
+    english=client.post('/api/reading/annotate',json={'anchor':data,'annotation':{'category':'english','color':'#e6b58b','label':'英语批注','markdown':'含义与语境解释'}})
+    assert english.status_code==201,english.text
+    source=english.json()
+    assert source['annotation']['category']=='english' and source['nodes']==[]
+    assert client.get('/api/nodes?kind=vocabulary').json()['total']==0
+    assert client.get('/api/reviews').json()==[]
+    important=client.post('/api/reading/annotate',json={'anchor':data,'annotation':{'category':'important','color':'#e6cb73','label':'重要内容与笔记','markdown':'My understanding'},'add_to_note':True}).json()
+    assert important['annotation']['category']=='important' and important['nodes'][0]['id']==data['paper_id']
+    assert client.get('/api/nodes/'+data['paper_id']).json()['markdown']=='Original note'
+    # Server records highlight+note source atomically; insertion operates on the latest client draft.
+    bad=client.post('/api/reading/annotate',json={'anchor_id':source['id'],'annotation':{'category':'english','expected_version':0,'markdown':'stale'}})
+    assert bad.status_code==409
 
 
 def test_highlight_links_delete_rules_optimistic_edit(client):
@@ -124,7 +120,7 @@ def test_changed_missing_and_wrong_paper_pdf_never_apply_old_coordinates(client)
     assert client.get('/api/sources/'+anchor['id']).status_code == 200
     assert client.delete('/api/nodes/'+data['paper_id']+'?expected_version=1').status_code == 200
     assert client.get('/api/sources/'+anchor['id']).status_code == 404
-    assert client.get('/api/nodes/'+anchor['nodes'][0]['id']+'/sources').json() == []
+    assert client.get('/api/nodes/'+anchor['nodes'][0]['id']+'/sources').status_code==404
     assert client.post('/api/nodes/'+data['paper_id']+'/restore').status_code == 200
     assert client.get('/api/sources/'+anchor['id']).status_code == 200
 
@@ -158,9 +154,10 @@ def test_unlink_paper_keeps_knowledge_annotation_and_review(client):
     before = client.get('/api/nodes/'+n['id']).json()
     assert client.delete('/api/papers/'+data['paper_id']+'/links/'+n['id']).status_code == 200
     collection = client.get('/api/papers/'+data['paper_id']+'/reading').json()
-    assert collection['nodes'] == [] and collection['sources'][0]['annotation']['markdown'] == 'Note'
+    assert collection['nodes'][0]['id']==n['id'] and collection['sources'][0]['annotation']['markdown']=='Note'
+    assert collection['sources'][0]['nodes']==[]
     after = client.get('/api/nodes/'+n['id']).json()
-    assert after['markdown'] == before['markdown'] and after['review'] == before['review']
+    assert after['markdown'] == before['markdown'] and after['version']==before['version']
     assert client.post('/api/papers/'+data['paper_id']+'/links', json={'node_id':n['id']}).status_code == 200
     assert client.get('/api/papers/'+data['paper_id']+'/reading').json()['nodes'][0]['id'] == n['id']
 
@@ -183,20 +180,41 @@ def test_reading_workspace_and_full_backup_restore(client,tmp_path):
     app.state.workspace.engine.dispose()
 
 
-def test_manual_capture_then_v1_import_preserves_sources_reviews_and_personal_notes(client,bundle):
-    data = source_data(client)
-    entry = copy.deepcopy(bundle['vocabulary'][0])
-    result = collect(client, data, node={k:v for k,v in entry.items() if k not in {'key','match_id'}})
-    n = result['node']
-    assert client.post('/api/reviews/'+n['id'],json={'rating':'good','expected_version':1}).status_code == 200
-    before = client.get('/api/nodes/'+n['id']).json()
-    preview = client.post('/api/import/preview',json=bundle).json()
-    decisions = {e['key']:{'action':'new'} for e in preview['entries']}
-    match = next(e for e in preview['entries'] if e['key'] == entry['key'])
-    assert match['candidates'][0]['id'] == n['id']
-    decisions[entry['key']] = {'action':'merge','target_id':n['id'],'expected_version':n['version']}
-    response = commit(client,bundle,decisions)
-    assert response.status_code == 200,response.text
-    after = client.get('/api/nodes/'+n['id']).json()
-    assert before['markdown'] in after['markdown'] and after['review'] == before['review'] and after['review_history'] == before['review_history']
-    assert client.get('/api/nodes/'+n['id']+'/sources').json()[0]['id'] == result['source']['id']
+def test_manual_paper_math_then_v1_import_preserves_sources_and_personal_notes(client,bundle):
+    data=source_data(client)
+    entry=copy.deepcopy(bundle['mathematics'][0])
+    result=collect(client,data,node={k:v for k,v in entry.items() if k not in {'key','match_id'}})
+    n=result['node'];before=client.get('/api/nodes/'+n['id']).json()
+    bundle['paper']['match_id']=data['paper_id']
+    preview=client.post('/api/import/preview',json=bundle).json()
+    decisions={e['key']:{'action':'new'} for e in preview['entries']}
+    match=next(e for e in preview['entries'] if e['key']==entry['key'])
+    assert any(c['id']==n['id'] for c in match['candidates'])
+    decisions['paper']={'action':'merge','target_id':data['paper_id'],'expected_version':1}
+    decisions[entry['key']]={'action':'merge','target_id':n['id'],'expected_version':1}
+    response=commit(client,bundle,decisions)
+    assert response.status_code==200,response.text
+    after=client.get('/api/nodes/'+n['id']).json()
+    assert before['markdown'] in after['markdown'] and after['scope_paper_id']==data['paper_id']
+    assert client.get('/api/nodes/'+n['id']+'/sources').json()[0]['id']==result['source']['id']
+    assert client.get('/api/nodes?kind=vocabulary').json()['total']==0
+
+
+def test_paper_knowledge_without_pdf_copy_and_parent_lifecycle(client):
+    paper=create(client,'paper','No PDF yet')
+    global_node=create(client,'algorithm','Global algorithm',markdown='Global original')
+    value={'kind':'algorithm','title':'Paper application','markdown':'Independent body'}
+    local=client.post('/api/papers/'+paper['id']+'/knowledge?global_node_id='+global_node['id'],json=value)
+    assert local.status_code==201,local.text
+    local=local.json()
+    assert local['scope_paper_id']==paper['id']
+    assert client.get('/api/papers/'+paper['id']+'/reading').json()['nodes']
+    assert client.get('/api/nodes?kind=algorithm').json()['total']==1
+    assert client.get('/api/nodes?kind=algorithm&paper_id='+paper['id']).json()['items'][0]['id']==local['id']
+    assert client.get('/api/nodes/'+global_node['id']).json()['markdown']=='Global original'
+    assert client.post('/api/merge',json={'source_id':local['id'],'target_id':global_node['id'],'source_version':1,'target_version':1}).status_code==422
+    assert client.delete('/api/nodes/'+paper['id']+'?expected_version=1').status_code==200
+    assert client.get('/api/nodes/'+local['id']).status_code==404
+    assert client.get('/api/nodes/'+global_node['id']).status_code==200
+    assert client.post('/api/nodes/'+paper['id']+'/restore').status_code==200
+    assert client.get('/api/nodes/'+local['id']).status_code==200

@@ -40,7 +40,7 @@ def test_reading_position_validation_and_backup(client,tmp_path):
     with TestClient(other,base_url='http://127.0.0.1') as c:assert c.get(url).json()==position
     other.state.workspace.engine.dispose()
 
-@pytest.mark.parametrize('historical_tag',['v0.1.0','v0.2.0'])
+@pytest.mark.parametrize('historical_tag',['v0.1.0','v0.2.0','v0.3.0'])
 def test_actual_historical_workspace_migration_and_backup(tmp_path,historical_tag):
     archive=subprocess.run(['git','archive','--format=zip',historical_tag,'backend'],cwd=ROOT,capture_output=True)
     if archive.returncode:pytest.skip('Historical Git tag is needed for the historical integration fixture')
@@ -66,11 +66,19 @@ app.state.workspace.engine.dispose()
     before=json.loads(result.stdout)
     app=create_app(workspace)
     with TestClient(app,base_url='http://127.0.0.1') as c:
-        for kind in ['paper','vocabulary']:
-            after=c.get('/api/nodes/'+before[kind]['id']).json()
-            for attachment in after['attachments']:
-                assert len(attachment.pop('sha256'))==64
-            assert after==before[kind]
+        after=c.get('/api/nodes/'+before['paper']['id']).json()
+        after.pop('scope_paper_id')
+        for attachment in after['attachments']:
+            if 'sha256' not in before['paper']['attachments'][0]:assert len(attachment.pop('sha256'))==64
+        expected={**before['paper'],'relations':[]}
+        assert after==expected
+        assert c.get('/api/nodes/'+before['vocabulary']['id']).status_code==404
+        export=c.get('/api/export/json').json()
+        archived=next(n for n in export['nodes'] if n['id']==before['vocabulary']['id'])
+        assert archived['deleted'] and archived['markdown']==before['vocabulary']['markdown'] and archived['metadata']==before['vocabulary']['metadata']
+        state=next(r for r in export['review_states'] if r['node_id']==archived['id'])
+        assert {k:v for k,v in state.items() if k!='node_id'}==before['vocabulary']['review']
+        assert len(export['review_history'])==1 and len(export['relations'])==1
     backups=list((workspace/'backups').glob('*.zip'));assert len(backups)==1
     restore_backup(backups[0],tmp_path/'迁移前恢复副本')
     app.state.workspace.engine.dispose()

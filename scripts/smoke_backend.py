@@ -14,7 +14,7 @@ import uuid
 ROOT=Path(__file__).resolve().parents[1]
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--executable',type=Path,default=ROOT/'build/backend/ResearchHubBackend/ResearchHubBackend.exe');args=parser.parse_args()
-    directory=ROOT/'.test-workspaces'/('桌面后端-v030-'+uuid.uuid4().hex[:8]);directory.mkdir(parents=True,exist_ok=True)
+    directory=ROOT/'.test-workspaces'/('桌面后端-v040-'+uuid.uuid4().hex[:8]);directory.mkdir(parents=True,exist_ok=True)
     token=secrets.token_hex(32)
     env={k:v for k,v in os.environ.items() if k not in {'PYTHONPATH','PYTHONHOME','VIRTUAL_ENV','CONDA_PREFIX'}}
     env.update(PATH=os.environ.get('SystemRoot','C:\\Windows')+'\\System32',RESEARCH_HUB_WORKSPACE=str(directory/'科研资料'),RESEARCH_HUB_LOG_DIR=str(directory/'logs'),RESEARCH_HUB_DESKTOP_TOKEN=token,RESEARCH_HUB_INSTANCE='packaged-smoke')
@@ -44,7 +44,7 @@ def main():
         bundle=json.loads((ROOT/'examples/reading_summary.json').read_text(encoding='utf-8'))
         preview=json.load(request('/api/import/preview',bundle));decisions={e['key']:{'action':'new'} for e in preview['entries']}
         report=json.load(request('/api/import/commit',{'bundle':bundle,'decisions':decisions}))
-        assert report['created']==7
+        assert report['created']==6 and report['english_notes']==1
         assert json.load(request('/api/nodes?q=BPTT'))['total']>=5
         # Exercise new migrations, modules and Markdown resources inside the frozen executable.
         paper=json.load(request('/api/nodes',{'kind':'paper','title':'Public packaged reading fixture'}))
@@ -55,9 +55,15 @@ def main():
         detail=json.load(request('/api/nodes/'+paper['id']))
         sha256=detail['attachments'][0]['sha256']
         anchor={'paper_id':paper['id'],'attachment_id':attachment['id'],'pdf_sha256':sha256,'page':1,'raw_text':'posterior','cleaned_text':'posterior','rects':[{'page':1,'rect':[70,690,110,702]}]}
-        captured=json.load(request('/api/reading/capture',{'anchor':anchor,'node':{'kind':'vocabulary','title':'packaged posterior','metadata':{'meaning':'后验'}},'annotation':{'markdown':'Packaged $p(z|x)$ annotation','color':'#8db9da'}}))
+        captured=json.load(request('/api/reading/capture',{'anchor':anchor,'node':{'kind':'mathematics','title':'packaged Jacobian','metadata':{'mastery':2}},'annotation':{'markdown':'Packaged $p(z|x)$ annotation','color':'#8db9da'}}))
         source=json.load(request('/api/sources/'+captured['source']['id']))
         assert source['available'] and source['annotation']['markdown']=='Packaged $p(z|x)$ annotation'
+        assert captured['node']['scope_paper_id']==paper['id']
+        english=json.load(request('/api/reading/annotate',{'anchor':anchor,'annotation':{'category':'english','color':'#e6b58b','label':'英语批注','markdown':'Context explanation'}}))
+        assert english['annotation']['category']=='english'
+        assert json.load(request('/api/nodes?kind=vocabulary'))['total']==0
+        global_node=json.load(request('/api/nodes/'+captured['node']['id']+'/publish-global',{'expected_version':1}))
+        assert global_node['scope_paper_id'] is None
         assert json.load(request('/api/nodes/'+captured['node']['id']+'/sources'))[0]['id']==source['id']
         state={'mode':'split','split_width':61,'panel_tab':'vocabulary','selected_anchor':source['id'],'selected_node':captured['node']['id'],'attachment_id':attachment['id'],'draft':{'text':'Durable draft'}}
         assert json.load(request('/api/papers/'+paper['id']+'/reading-workspace',state,method='PUT'))==state

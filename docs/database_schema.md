@@ -52,3 +52,12 @@ FTS5 unicode61 进行英文词项搜索，参数化 LIKE 使用转义后的归�
 ## v0.3 迁移 0003
 
 新增 source_anchors、source_links、annotations、annotation_revisions、paper_reading_states；每附件 reading_positions 增加可选旋转状态。来源矩形为多页 PDF 坐标，批注正文/历史是不可变 Markdown 文件，SQLite 存指针。旧迁移 0001 / 0002 未更改；自动升级前备份。详细字段、引用和删除规则见 [SourceAnchor 数据模型](source_anchor_model.md)。
+
+
+## v0.4 迁移 0004 与知识范围
+
+Node 增加可空 scope_paper_id 外键：NULL 是全局知识，论文 UUID 是该论文专属的数学/算法笔记。统一使用原有 NodeInput、save_node、不可变 Markdown 与 Revision；跨范围合并拒绝，整理至全局只复制/追加，不删除本篇原记录。父论文进入回收站后本篇知识隐藏，恢复后重新可用。
+
+Annotation 增加 category（important / english / mathematics / algorithm / conclusion / question / custom）与 provenance（paper / personal / ai / external），不依赖颜色来判断分类。旧分类按标签迁移，自定义标签不被强行改变。
+
+独立词汇模块按用户最新要求停用。0004 先沿用自动完整备份，再软删除旧词汇和仅服务于旧词汇的空位置标记，不删除 Markdown、修订、关系、PDF 或复习档案。旧 v1 词汇数组转成论文英语文字笔记；没有可靠选区时不伪造坐标。旧版关于词库/闪卡的说明仅描述历史数据，不代表 v0.4 的活动功能。

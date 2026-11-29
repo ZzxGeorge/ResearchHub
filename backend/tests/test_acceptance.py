@@ -26,7 +26,7 @@ def test_dashboard_is_empty_and_categories_exist(client):
     assert d['due_vocabulary']==0
     assert len(client.get('/api/categories').json())==27
 
-@pytest.mark.parametrize('kind',['paper','vocabulary','mathematics','algorithm','idea','question'])
+@pytest.mark.parametrize('kind',['paper','mathematics','algorithm','idea','question'])
 def test_crud_history_soft_delete_restore(client,kind):
     n=create(client,kind,markdown='Original **knowledge** $x^2$')
     r=update(client,n,title='Updated',markdown='手写科研理解 BPTT')
@@ -78,7 +78,7 @@ def test_schema_example_and_prompt_match(client,bundle):
 def test_full_import_idempotency_relationships_search(client,bundle):
     report=commit(client,bundle)
     assert report.status_code==200,report.text
-    r=report.json();assert r['created']==7
+    r=report.json();assert r['created']==6 and r['english_notes']==1
     paper=client.get('/api/nodes/'+r['nodes']['paper']).json()
     assert 'begin{bmatrix}' in paper['markdown']
     bptt=client.get('/api/nodes/'+r['nodes']['bptt']).json()
@@ -92,42 +92,27 @@ def test_full_import_idempotency_relationships_search(client,bundle):
     assert client.get('/api/nodes?q=科研').json()['total']>=1
     duplicate=commit(client,bundle).json()
     assert duplicate['already_imported'] and duplicate['nodes']==r['nodes']
-    assert sum(client.get('/api/dashboard').json()['counts'].values())==7
+    assert sum(client.get('/api/dashboard').json()['counts'].values())==3
     graph=client.get('/api/graph?center='+r['nodes']['bptt']+'&depth=2&limit=3').json()
     assert len(graph['nodes'])<=3 and graph['truncated']
     assert all(e['source'] in {n['id'] for n in graph['nodes']} and e['target'] in {n['id'] for n in graph['nodes']} for e in graph['edges'])
 
-def test_posterior_multiple_papers_merge_preserves_notes_review(client,bundle):
+def test_english_import_is_per_paper_notes_and_does_not_create_words(client,bundle):
     first=commit(client,bundle).json()
-    vocab=client.get('/api/nodes/'+first['nodes']['posterior']).json()
-    vocab=update(client,vocab,markdown='我的手写笔记').json()
-    review=client.post('/api/reviews/'+vocab['id'],json={'rating':'good','expected_version':1})
-    assert review.status_code==200
-    second=copy.deepcopy(bundle)
-    second['paper']['title']='Second Paper'
-    second['vocabulary'][0]['title']='POSTERIOR'
-    second['vocabulary'][0]['metadata']['examples']=['A second posterior context.']
-    second['vocabulary'][0]['metadata']['meaning']='新语境中的解释'
-    second['vocabulary'][0]['markdown']='新论文应用场景'
+    paper=client.get('/api/nodes/'+first['nodes']['paper']).json()
+    assert '英语批注' in paper['markdown'] and 'posterior' in paper['markdown']
+    assert 'posterior' not in first['nodes'] and first['english_notes']==1
+    paper=update(client,paper,markdown='我的手写笔记\n'+paper['markdown']).json()
+    second=copy.deepcopy(bundle);second['paper']['title']='Second paper'
     preview=client.post('/api/import/preview',json=second).json()
-    decisions={e['key']:{'action':'skip'} for e in preview['entries']}
-    decisions['paper']={'action':'new'}
-    candidates=next(e['candidates'] for e in preview['entries'] if e['key']=='posterior')
-    assert candidates[0]['reason']=='same_term_sense_pos'
-    decisions['posterior']={'action':'merge','target_id':vocab['id'],'expected_version':vocab['version']}
-    report=commit(client,second,decisions)
-    assert report.status_code==200,report.text
-    detail=client.get('/api/nodes/'+vocab['id']).json()
-    assert detail['markdown'].startswith('我的手写笔记') and '新论文应用场景' in detail['markdown']
-    assert detail['metadata']['meaning']=='后验分布'
-    assert '新语境中的解释' in detail['markdown']
-    assert len(detail['metadata']['examples'])==2
-    assert len([e for e in detail['relations'] if e['node']['kind']=='paper'])==2
-    assert len(detail['review_history'])==1 and detail['review']['version']==2
-    assert client.get('/api/nodes?kind=vocabulary').json()['total']==1
-    second['vocabulary'][0]['metadata']['part_of_speech']='adjective'
-    p=client.post('/api/import/preview',json=second).json()
-    assert next(e for e in p['entries'] if e['key']=='posterior')['candidates'][0]['reason']=='different_sense_or_pos'
+    word=next(e for e in preview['entries'] if e['key']=='posterior')
+    assert word['destination']=='paper_english_notes' and word['candidates']==[]
+    report=commit(client,second).json()
+    assert client.get('/api/nodes/'+report['nodes']['paper']).json()['markdown'].find('posterior')>=0
+    assert client.get('/api/nodes/'+paper['id']).json()['markdown'].startswith('我的手写笔记')
+    assert client.get('/api/nodes?kind=vocabulary').json()['total']==0
+    assert client.get('/api/reviews').json()==[]
+
 
 def test_import_validation_and_atomic_failure(client,bundle,monkeypatch):
     before=create(client,title='Must survive',markdown='Permanent')
@@ -162,30 +147,19 @@ def test_import_stale_merge_transaction_rejected(client,bundle):
     assert client.get('/api/nodes').json()['total']==1
     assert client.get('/api/nodes/'+old['id']).json()['markdown']=='new manual edit'
 
-def test_review_algorithm_and_history(client):
-    n=create(client,'vocabulary','term',metadata={'meaning':'术语'})
-    state=client.get('/api/nodes/'+n['id']).json()['review']
+def test_retired_word_api_and_preserved_sm2_calculation(client):
+    state={'repetitions':0,'interval_days':0,'ease':'2.5','due_at':'2026-01-01T00:00:00+00:00','last_review':None,'lapses':0,'version':1}
     at=datetime(2026,1,1,tzinfo=timezone.utc)
     hard=schedule_review(state,'hard',at)
     assert hard['ease']=='2.36' and hard['interval_days']==1
     again=schedule_review(state,'again',at)
     assert datetime.fromisoformat(again['due_at'])==at+timedelta(minutes=10) and again['lapses']==1
-    for _ in range(12): again=schedule_review(again,'again',at)
-    assert float(again['ease'])>=1.3
-    good=schedule_review(state,'good',at)
-    good=schedule_review(good,'good',at)
-    assert good['interval_days']==6
-    good=schedule_review(good,'good',at)
+    good=schedule_review(schedule_review(schedule_review(state,'good',at),'good',at),'good',at)
     assert good['interval_days']==15
-    assert float(schedule_review(state,'easy',at)['ease'])==2.6
-    assert len(client.get('/api/reviews').json())==1
-    assert client.post('/api/reviews/'+n['id'],json={'rating':'good','expected_version':1}).status_code==200
-    assert client.post('/api/reviews/'+n['id'],json={'rating':'again','expected_version':1}).status_code==409
+    assert client.post('/api/nodes',json={'kind':'vocabulary','title':'retired'}).status_code==410
     assert client.get('/api/reviews').json()==[]
-    assert len(client.get('/api/reviews?due=false').json())==1
-    d=client.get('/api/nodes/'+n['id']).json()
-    assert len(d['review_history'])==1 and d['review_history'][0]['algorithm']=='sm2-v1'
-    assert 'term' in client.get('/api/export/vocabulary').text
+    assert client.post('/api/reviews/retired',json={'rating':'good','expected_version':1}).status_code==410
+
 
 def test_backup_restore_independent_workspace(client,bundle,tmp_path):
     r=commit(client,bundle).json()
@@ -193,17 +167,17 @@ def test_backup_restore_independent_workspace(client,bundle,tmp_path):
     attachment=client.post('/api/nodes/'+r['nodes']['paper']+'/attachments',files={'file':('source.pdf',pdf)})
     assert attachment.status_code==200
     aid=attachment.json()['id']
-    client.post('/api/reviews/'+r['nodes']['posterior'],json={'rating':'hard','expected_version':1})
+    assert r['english_notes']==1
     ws=client.app.state.workspace
     backup=create_backup(ws)
     result=restore_backup(backup,tmp_path/'restored')
-    assert result['files']>=10
+    assert result['files']>=9
     other=create_app(tmp_path/'restored')
     with TestClient(other,base_url='http://127.0.0.1') as c:
         assert c.get('/api/dashboard').json()==client.get('/api/dashboard').json()
         assert c.get('/api/nodes/'+r['nodes']['bptt']).json()==client.get('/api/nodes/'+r['nodes']['bptt']).json()
         assert c.get('/api/attachments/'+aid).content==pdf
-        assert len(c.get('/api/nodes/'+r['nodes']['posterior']).json()['review_history'])==1
+        assert c.get('/api/nodes?kind=vocabulary').json()['total']==0
         assert c.get('/api/nodes?q=BPTT').json()['total']>=5
     other.state.workspace.engine.dispose()
     with pytest.raises(ValueError,match='新目录'): restore_backup(backup,tmp_path/'restored')
@@ -237,7 +211,7 @@ def test_missing_files_and_migration_reopen(client,tmp_path):
     other=create_app(ws.root)
     with TestClient(other,base_url='http://127.0.0.1') as c: assert c.get('/api/nodes/'+n['id']).json()['markdown']=='safe'
     other.state.workspace.engine.dispose()
-    with sqlite3.connect(ws.db) as db: assert db.execute('select version_num from alembic_version').fetchone()[0]=='0003'
+    with sqlite3.connect(ws.db) as db: assert db.execute('select version_num from alembic_version').fetchone()[0]=='0004'
     with pytest.raises(ValueError,match='非法'): ws.path('../outside')
 
 def test_graph_query_filters_before_limiting(client):

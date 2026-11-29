@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select, func, text
 from .workspace import Workspace, now, uid, dumps, sha
-from .models import Node, Relation, Attachment, Revision, ReviewState, ReviewLog, Category, ReadingPosition
+from .models import Node, Relation, Attachment, Revision, ReviewState, ReviewLog, Category, ReadingPosition,Annotation,SourceAnchor
 from .schemas import NodeInput, NodeUpdate, ImportBundle, ImportCommit, RelationInput, ReviewInput, CategoryInput, MergeInput, KINDS, STATES
 from .services import seed_categories, get_node, node_dict, save_node, check_version, index_node, related, search_nodes, add_relation, relation_dict, preview_import, commit_import, state_dict, review, merge_nodes, graph_data
 from .backup import create_backup, restore_backup
@@ -48,7 +48,7 @@ class ReadingStateInput(BaseModel):
 def create_app(workspace=None):
     ws = Workspace(Path(workspace or os.environ.get('RESEARCH_HUB_WORKSPACE',Path.home()/'.research-hub/workspace')))
     seed_categories(ws)
-    app = FastAPI(title='Research Hub',version='0.3.0')
+    app = FastAPI(title='Research Hub',version='0.4.0')
     app.state.workspace = ws
 
     @app.middleware('http')
@@ -94,28 +94,32 @@ def create_app(workspace=None):
         return JSONResponse({'detail':'操作失败，原有记录未被覆盖。请检查服务日志和工作空间文件权限。'},status_code=500)
 
     @app.get('/api/health')
-    def health(): return {'status':'ok','version':'0.3.0','instance':os.environ.get('RESEARCH_HUB_INSTANCE')}
+    def health(): return {'status':'ok','version':'0.4.0','instance':os.environ.get('RESEARCH_HUB_INSTANCE')}
 
     @app.get('/api/settings')
-    def settings(): return {'version':'0.3.0','workspace':str(ws.root),'data_format_version':'1.0','review_algorithm':'sm2-v1','states':STATES,'max_upload_mb':50,'backup_directory':str(Path(os.environ.get('RESEARCH_HUB_BACKUP_DIR',ws.root/'backups')).expanduser().resolve())}
+    def settings(): return {'version':'0.4.0','workspace':str(ws.root),'data_format_version':'1.0','review_algorithm':'sm2-v1','states':STATES,'max_upload_mb':50,'backup_directory':str(Path(os.environ.get('RESEARCH_HUB_BACKUP_DIR',ws.root/'backups')).expanduser().resolve())}
 
     @app.get('/api/dashboard')
     def dashboard():
         with ws.lock, ws.Session() as s:
-            nodes = s.scalars(select(Node).where(Node.deleted==False)).all()
+            nodes = s.scalars(select(Node).where(Node.deleted==False,Node.kind!='vocabulary',Node.scope_paper_id.is_(None))).all()
             counts = {kind:sum(n.kind==kind for n in nodes) for kind in KINDS}
             status_counts = {status:sum(n.kind=='paper' and n.status==status for n in nodes) for status in STATES['paper']}
-            due = sum(eligible_vocabulary(n) for n in s.scalars(select(Node).join(ReviewState,Node.id==ReviewState.node_id).where(Node.deleted==False,ReviewState.due_at<=now())))
+            due = 0  # Kept only as a legacy response field; standalone word review is retired.
             recent = sorted(nodes,key=lambda n:n.updated_at,reverse=True)
-            return {'counts':counts,'paper_status':status_counts,'due_vocabulary':due,'open_questions':sum(n.kind=='question' and n.status in ['open','in_progress'] for n in nodes),'recent':[node_dict(n) for n in recent[:8]],'papers':[node_dict(n) for n in recent if n.kind=='paper'][:5],'ideas':[node_dict(n) for n in recent if n.kind=='idea'][:4],'questions':[node_dict(n) for n in recent if n.kind=='question' and n.status in ['open','in_progress']][:5]}
+            annotations=s.scalar(select(func.count()).select_from(Annotation).join(SourceAnchor,Annotation.anchor_id==SourceAnchor.id).join(Node,Node.id==SourceAnchor.paper_id).where(Annotation.deleted==False,Node.deleted==False,SourceAnchor.deleted==False))
+            local_count=s.scalar(select(func.count()).select_from(Node).where(Node.deleted==False,Node.scope_paper_id.in_(select(Node.id).where(Node.kind=='paper',Node.deleted==False).correlate(None))))
+            return {'counts':counts,'paper_status':status_counts,'due_vocabulary':due,'annotations':annotations,'paper_knowledge':local_count,'open_questions':sum(n.kind=='question' and n.status in ['open','in_progress'] for n in nodes),'recent':[node_dict(n) for n in recent[:8]],'papers':[node_dict(n) for n in recent if n.kind=='paper'][:5],'ideas':[node_dict(n) for n in recent if n.kind=='idea'][:4],'questions':[node_dict(n) for n in recent if n.kind=='question' and n.status in ['open','in_progress']][:5]}
 
     @app.get('/api/nodes')
-    def list_nodes(q='', kind: str|None=None, tag: str|None=None, since: date|None=None, until: date|None=None, deleted:bool=False, limit: int=Query(100,ge=1,le=500), offset:int=Query(0,ge=0),sort='updated',status: str|None=None,year:int|None=None,importance:int|None=None,direction:str|None=None,incomplete:bool=False):
+    def list_nodes(q='', kind: str|None=None, tag: str|None=None, since: date|None=None, until: date|None=None, deleted:bool=False, limit: int=Query(100,ge=1,le=500), offset:int=Query(0,ge=0),sort='updated',status: str|None=None,year:int|None=None,importance:int|None=None,direction:str|None=None,incomplete:bool=False,paper_id:str|None=None,scope:str='global'):
         with ws.lock, ws.Session() as s:
-            return search_nodes(s,q,kind,tag,str(since) if since else None,str(until) if until else None,deleted,limit,offset,sort,status,year,importance,direction,incomplete)
+            if paper_id:get_node(s,paper_id)
+            return search_nodes(s,q,kind,tag,str(since) if since else None,str(until) if until else None,deleted,limit,offset,sort,status,year,importance,direction,incomplete,paper_id,scope=='all' or bool(q and not kind))
 
     @app.post('/api/nodes',status_code=201)
     def create_node(data: NodeInput):
+        if data.kind=='vocabulary':raise HTTPException(410,'科研英语已改为论文英语高亮批注，不再创建独立词汇')
         with ws.lock, ws.Session.begin() as s:
             n = save_node(s,ws,data)
             return node_dict(n,ws)
@@ -134,6 +138,7 @@ def create_app(workspace=None):
 
     @app.put('/api/nodes/{node_id}')
     def update_node(node_id:str,data: NodeUpdate):
+        if data.kind=='vocabulary':raise HTTPException(410,'旧词汇仅保留恢复档案，请使用论文英语批注')
         with ws.lock, ws.Session.begin() as s:
             n = get_node(s,node_id)
             check_version(n,data.expected_version)
@@ -152,6 +157,7 @@ def create_app(workspace=None):
     def restore_node(node_id:str):
         with ws.lock, ws.Session.begin() as s:
             n=get_node(s,node_id,True)
+            if n.kind=='vocabulary':raise HTTPException(410,'旧词汇模块已停用；需要旧版完整数据时请恢复升级前备份')
             n.deleted=False; n.updated_at=now(); n.version+=1
             index_node(s,ws,n)
             return node_dict(n)
@@ -224,26 +230,10 @@ def create_app(workspace=None):
 
     @app.get('/api/reviews')
     def reviews(due:bool=True,tag: str|None=None,category:str|None=None,priority:int|None=None,paper_id:str|None=None,mistakes:bool=False):
-        with ws.lock, ws.Session() as s:
-            result=[]
-            paper_nodes=None
-            if paper_id:
-                paper_nodes={r['node']['id'] for r in related(s,paper_id)}
-            for st in s.scalars(select(ReviewState).order_by(ReviewState.due_at)):
-                n=s.get(Node,st.node_id)
-                if n.deleted or not eligible_vocabulary(n) or (due and st.due_at>now()) or (mistakes and st.lapses==0): continue
-                m=json.loads(n.metadata_json)
-                if tag and tag not in json.loads(n.tags_json): continue
-                if category and m.get('vocabulary_category')!=category: continue
-                if priority and m.get('priority')!=priority: continue
-                if paper_nodes is not None and n.id not in paper_nodes: continue
-                result.append({**node_dict(n,ws),'review':state_dict(st),'relations':related(s,n.id)})
-                if len(result)>=100: break
-            return result
-
+        return []  # Retired UI/API; historical review tables remain in exports and backups.
     @app.post('/api/reviews/{node_id}')
     def review_word(node_id:str,data: ReviewInput):
-        with ws.lock, ws.Session.begin() as s: return review(s,node_id,data)
+        raise HTTPException(410,'词汇闪卡已停用，请在论文英语批注中记录理解')
 
     @app.get('/api/graph')
     def graph(center:str|None=None,depth:int=Query(1,ge=1,le=4),kind:str|None=None,type:str|None=None,q='',limit:int=Query(100,ge=1,le=250)):

@@ -22,11 +22,15 @@ def get_node(s, node_id, deleted=False):
     n = s.get(Node, node_id)
     if not n or (n.deleted and not deleted):
         raise HTTPException(404, '知识条目不存在或已在回收站')
+    if n.scope_paper_id and not deleted:
+        paper=s.get(Node,n.scope_paper_id)
+        if not paper or paper.deleted:raise HTTPException(404,'所属论文已在回收站，请先恢复论文')
     return n
 
 def node_dict(n, ws=None):
     d = {k:getattr(n,k) for k in ['id','kind','title','status','version','created_at','updated_at','deleted']}
     d.update(tags=json.loads(n.tags_json), metadata=json.loads(n.metadata_json))
+    d['scope_paper_id'] = n.scope_paper_id
     if ws:
         d['markdown'] = ws.read_note(n.note_path)
     return d
@@ -41,7 +45,7 @@ def index_node(s, ws, n):
         value = normalize(' '.join([n.title, n.tags_json, n.metadata_json, ws.read_note(n.note_path)]))
         s.execute(text('INSERT INTO search_index(node_id,text) VALUES (:id,:value)'), {'id':n.id,'value':value})
 
-def save_node(s, ws, data: NodeInput, node=None):
+def save_node(s, ws, data: NodeInput, node=None, scope_paper_id=None):
     if node and node.kind != data.kind:
         raise HTTPException(422,'不能改变知识条目的类型')
     for cid in data.metadata.category_ids:
@@ -49,7 +53,7 @@ def save_node(s, ws, data: NodeInput, node=None):
         if not category or category.kind != data.kind:
             raise HTTPException(422, '分类不存在或类型不匹配')
     if not node:
-        node = Node(id=uid(), kind=data.kind, created_at=now(), version=0, deleted=False)
+        node = Node(id=uid(), kind=data.kind, created_at=now(), version=0, deleted=False,scope_paper_id=scope_paper_id)
         s.add(node)
     node.version += 1
     node.title, node.normalized_title = data.title, normalize(data.title)
@@ -91,12 +95,15 @@ def related(s, node_id):
     result = []
     for r in rows:
         other = s.get(Node,r.target if r.source==node_id else r.source)
-        if other and not other.deleted:
+        owner=s.get(Node,other.scope_paper_id) if other and other.scope_paper_id else None
+        if other and not other.deleted and (not other.scope_paper_id or (owner and not owner.deleted)):
             result.append({**relation_dict(r),'node':node_dict(other),'direction':'symmetric' if r.type in SYMMETRIC else ('outgoing' if r.source==node_id else 'incoming')})
     return result
 
-def search_nodes(s, query='', kind=None, tag=None, since=None, until=None, deleted=False, limit=100, offset=0, sort='updated', status=None, year=None, importance=None, direction=None, incomplete=False):
+def search_nodes(s, query='', kind=None, tag=None, since=None, until=None, deleted=False, limit=100, offset=0, sort='updated', status=None, year=None, importance=None, direction=None, incomplete=False, paper_id=None, include_scoped=False):
     stmt = select(Node).where(Node.deleted==deleted)
+    if paper_id: stmt = stmt.where(Node.scope_paper_id==paper_id)
+    elif not include_scoped: stmt = stmt.where(Node.scope_paper_id.is_(None))
     if kind: stmt = stmt.where(Node.kind==kind)
     if status: stmt = stmt.where(Node.status==status)
     if since: stmt = stmt.where(Node.updated_at>=since)
@@ -110,15 +117,25 @@ def search_nodes(s, query='', kind=None, tag=None, since=None, until=None, delet
         stmt = stmt.where(Node.id.in_(ids))
     rows = s.scalars(stmt).all()
     def matches(n):
+        if n.scope_paper_id and not deleted:
+            owner=s.get(Node,n.scope_paper_id)
+            if not owner or owner.deleted:return False
         m = json.loads(n.metadata_json)
         if incomplete and (n.kind!='vocabulary' or (m.get('meaning') or '').strip() or (m.get('contextual_meaning') or '').strip()): return False
         return (not tag or tag in json.loads(n.tags_json)) and (not year or m.get('year')==year) and (not importance or m.get('importance')==importance) and (not direction or direction in m.get('directions',[]))
     rows = [n for n in rows if matches(n)]
     rows.sort(key=(lambda n: normalize(n.title)) if sort=='title' else ((lambda n:json.loads(n.metadata_json).get('year') or 0) if sort=='year' else (lambda n:n.updated_at)), reverse=sort!='title')
-    return {'items':[node_dict(n) for n in rows[offset:offset+limit]],'total':len(rows)}
+    items=[]
+    for n in rows[offset:offset+limit]:
+        item=node_dict(n)
+        if n.scope_paper_id:
+            owner=s.get(Node,n.scope_paper_id)
+            item['scope_paper_title']=owner.title if owner else ''
+        items.append(item)
+    return {'items':items,'total':len(rows)}
 
-def candidates(s, entry):
-    rows = s.scalars(select(Node).where(Node.deleted==False,Node.kind==entry.kind)).all()
+def candidates(s, entry, paper_id=None):
+    rows = s.scalars(select(Node).where(Node.deleted==False,Node.kind==entry.kind,Node.scope_paper_id==paper_id)).all()
     result = []
     incoming = entry.metadata
     for n in rows:
@@ -140,7 +157,14 @@ def bundle_digest(bundle):
 
 def preview_import(s, ws, bundle):
     receipt = s.get(ImportReceipt,bundle_digest(bundle))
-    return {'digest':bundle_digest(bundle),'already_imported':bool(receipt),'entries':[{'key':e.key,'incoming':e.model_dump(mode='json'),'candidates':[{**c,'markdown':ws.read_note(get_node(s,c['id']).note_path)} for c in candidates(s,e)]} for e in bundle.entries()]}
+    papers=candidates(s,bundle.paper)
+    entries=[]
+    for e in bundle.entries():
+        matches=[] if e.kind=='vocabulary' else candidates(s,e)
+        if e.kind in ['mathematics','algorithm']:
+            for paper in papers: matches.extend(candidates(s,e,paper['id']))
+        entries.append({'key':e.key,'incoming':e.model_dump(mode='json'),'destination':'paper_english_notes' if e.kind=='vocabulary' else 'paper_knowledge' if e.kind in ['mathematics','algorithm'] else 'global','candidates':[{**c,'markdown':ws.read_note(get_node(s,c['id']).note_path)} for c in matches]})
+    return {'digest':bundle_digest(bundle),'already_imported':bool(receipt),'entries':entries}
 
 def merge_data(ws, old, incoming):
     data = node_dict(old,ws)
@@ -165,20 +189,38 @@ def commit_import(s, ws, request):
     digest = bundle_digest(bundle)
     receipt = s.get(ImportReceipt,digest)
     if receipt:
-        return {**json.loads(receipt.report_json),'already_imported':True}
+        report=json.loads(receipt.report_json)
+        report['nodes']={key:value for key,value in report.get('nodes',{}).items() if (n:=s.get(Node,value)) and not n.deleted}
+        return {**report,'already_imported':True}
     entries = bundle.entries()
     if set(request.decisions) != {e.key for e in entries}:
         raise HTTPException(422,'每个条目均需明确选择新增、合并或跳过')
     # Validate every decision against original versions before any write.
     for e in entries:
         d = request.decisions[e.key]
+        if e.kind=='vocabulary':
+            if d.action=='merge': raise HTTPException(422,'英语已改为论文批注，请选择保存到论文或跳过')
+            continue
         if d.action=='merge' or (d.action=='skip' and d.target_id):
             target = get_node(s,d.target_id)
             if target.kind != e.kind: raise HTTPException(422,'合并对象类型不匹配')
             check_version(target,d.expected_version)
-    mapping, report = {}, {'created':0,'merged':0,'skipped':0,'relations':0,'nodes':{},'warnings':[],'digest':digest}
+    mapping, report = {}, {'created':0,'merged':0,'skipped':0,'relations':0,'nodes':{},'warnings':[],'digest':digest,'english_notes':0}
+    english=[]
+    for entry in entries:
+        if entry.kind=='vocabulary' and request.decisions[entry.key].action!='skip':
+            meta=entry.metadata
+            details=[f'### {entry.title}', '来源：结构化阅读总结（解释需核对原文）', meta.meaning, meta.contextual_meaning,
+                     '\n'.join(meta.examples), '\n'.join(meta.translations), '\n'.join(meta.sources), entry.markdown]
+            details.append('旧版导入字段（原样保留，仅作文字，不创建闪卡）\n```json\n'+dumps(entry.model_dump(mode='json',exclude={'key','match_id','markdown'},exclude_unset=True))+'\n```')
+            english.append('\n\n'.join(value for value in details if value))
+    if english and request.decisions[bundle.paper.key].action=='skip':
+        raise HTTPException(422,'保存英语批注需要新增或合并论文笔记；也可以跳过英语条目')
     for e in entries:
         d = request.decisions[e.key]
+        if e.kind=='vocabulary':
+            report['skipped' if d.action=='skip' else 'english_notes']+=1
+            continue
         if d.action=='skip':
             report['skipped'] += 1
             if d.target_id: mapping[e.key]=d.target_id
@@ -186,10 +228,17 @@ def commit_import(s, ws, request):
         body = e.markdown
         if e.key==bundle.paper.key:
             body = '\n\n'.join(x for x in [body,bundle.literature_note,('## 阅读总结\n'+bundle.reading_summary) if bundle.reading_summary else ''] if x)
+            if english: body+='\n\n## 英语批注（总结导入，无 PDF 精确定位）\n\n'+'\n\n'.join(english)
         item = e.model_copy(update={'markdown':body})
         old = get_node(s,d.target_id) if d.action=='merge' else None
+        if old and old.scope_paper_id and old.scope_paper_id!=mapping.get(bundle.paper.key):
+            raise HTTPException(422,'不能将本篇总结写入另一篇论文的专属知识')
         data = merge_data(ws,old,item) if old else NodeInput(**item.model_dump(exclude={'key','match_id'}))
-        saved = save_node(s,ws,data,old)
+        scope=None
+        if not old and data.kind in ['mathematics','algorithm']:
+            if not mapping.get(bundle.paper.key):raise HTTPException(422,'导入本篇数学/算法前请先新增或引用论文')
+            scope=mapping[bundle.paper.key]
+        saved = save_node(s,ws,data,old,scope_paper_id=scope)
         mapping[e.key]=saved.id
         report['merged' if old else 'created'] += 1
     paper_id = mapping.get(bundle.paper.key)
@@ -203,6 +252,7 @@ def commit_import(s, ws, request):
                 report['relations'] += 1
         else: report['warnings'].append(f'跳过未映射的关系 {r.source} → {r.target}')
     report['nodes']=mapping
+    if english: report['warnings'].append('英语已保存至论文笔记，不创建独立词汇；v1 文本没有可靠 PDF 坐标，未伪造高亮位置。')
     s.add(ImportReceipt(digest=digest,report_json=dumps(report),created_at=now()))
     return report
 
@@ -241,6 +291,7 @@ def review(s, node_id, request):
 def merge_nodes(s, ws, source_id, target_id, source_version, target_version):
     source, target = get_node(s,source_id), get_node(s,target_id)
     if source.id==target.id or source.kind!=target.kind: raise HTTPException(422,'需选择两个不同的同类条目')
+    if source.scope_paper_id!=target.scope_paper_id: raise HTTPException(422,'跨论文或全局整理请使用“整理到全局知识库”，不能直接合并删除本篇记录')
     check_version(source,source_version); check_version(target,target_version)
     if source.kind=='vocabulary': raise HTTPException(422,'已有词汇含复习历史，请通过导入附加新语境，暂不支持合并两个独立复习队列')
     incoming = NodeInput(**{k:v for k,v in node_dict(source,ws).items() if k in NodeInput.model_fields})
@@ -262,6 +313,7 @@ def graph_data(s,center=None,depth=1,kind=None,edge_type=None,q='',limit=100):
     """Bound both the returned nodes and each traversal query; never load the entire graph."""
     truncated=False
     selected=None
+    active_scope=or_(Node.scope_paper_id.is_(None),Node.scope_paper_id.in_(select(Node.id).where(Node.kind=='paper',Node.deleted==False).correlate(None)))
     if center:
         get_node(s,center)
         selected={center};frontier={center}
@@ -273,12 +325,12 @@ def graph_data(s,center=None,depth=1,kind=None,edge_type=None,q='',limit=100):
             candidate_ids=set()
             for r in edges[:2000]: candidate_ids.update([r.source,r.target])
             candidate_ids-=selected
-            rows=s.scalars(select(Node.id).where(Node.id.in_(candidate_ids),Node.deleted==False).order_by(Node.updated_at.desc()).limit(limit+1)).all()
+            rows=s.scalars(select(Node.id).where(Node.id.in_(candidate_ids),Node.deleted==False,active_scope).order_by(Node.updated_at.desc()).limit(limit+1)).all()
             remaining=max(0,limit-len(selected))
             if len(rows)>remaining: truncated=True
             frontier=set(rows[:remaining]);selected.update(frontier)
             if not frontier or len(selected)>=limit: break
-    stmt=select(Node).where(Node.deleted==False)
+    stmt=select(Node).where(Node.deleted==False,active_scope,Node.kind!='vocabulary')
     if selected is not None: stmt=stmt.where(Node.id.in_(selected))
     if kind: stmt=stmt.where(Node.kind==kind)
     if q: stmt=stmt.where(Node.normalized_title.contains(normalize(q),autoescape=True))

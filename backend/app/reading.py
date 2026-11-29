@@ -51,6 +51,24 @@ class AnnotationInput(Strict):
     label: str = Field(default='重要内容', max_length=200)
     markdown: str = Field(default='', max_length=500000)
     expected_version: int = Field(default=0, ge=0)
+    category: Literal['important','english','mathematics','algorithm','conclusion','question','custom'] = 'important'
+    provenance: Literal['paper','personal','ai','external'] = 'personal'
+
+class AnnotateInput(Strict):
+    anchor: AnchorInput | None = None
+    anchor_id: str | None = None
+    annotation: AnnotationInput
+    add_to_note: bool = False
+
+    @model_validator(mode='after')
+    def valid(self):
+        if (self.anchor is None)==(self.anchor_id is None):raise ValueError('必须且只能指定一个原文来源')
+        return self
+
+class GlobalKnowledgeInput(Strict):
+    expected_version: int = Field(ge=1)
+    target_id: str | None = None
+    target_version: int | None = Field(default=None,ge=1)
 
 
 class CaptureInput(Strict):
@@ -81,7 +99,7 @@ class LinkInput(Strict):
 class ReadingWorkspaceInput(Strict):
     mode: Literal['note', 'pdf', 'split'] = 'note'
     split_width: int = Field(default=55, ge=25, le=75)
-    panel_tab: Literal['notes', 'annotations', 'vocabulary', 'mathematics', 'algorithm', 'idea', 'question'] = 'notes'
+    panel_tab: Literal['notes', 'annotations', 'vocabulary', 'mathematics', 'algorithm', 'idea', 'question'] = 'annotations'
     selected_anchor: str = Field(default='', max_length=100)
     selected_node: str = Field(default='', max_length=100)
     attachment_id: str = Field(default='', max_length=100)
@@ -142,7 +160,7 @@ def create_anchor(s, ws, data):
 
 
 def annotation_dict(ws, a):
-    return {**{k: getattr(a, k) for k in ['id', 'anchor_id', 'color', 'label', 'version', 'deleted', 'created_at', 'updated_at']}, 'markdown': ws.read_note(a.note_path)}
+    return {**{k: getattr(a, k) for k in ['id', 'anchor_id', 'color', 'label','category','provenance', 'version', 'deleted', 'created_at', 'updated_at']}, 'markdown': ws.read_note(a.note_path)}
 
 
 def anchor_dict(s, ws, a, include_nodes=True):
@@ -163,7 +181,8 @@ def anchor_dict(s, ws, a, include_nodes=True):
 
 
 def link_source(s, a, node_id):
-    get_node(s, node_id)
+    n=get_node(s, node_id)
+    if n.scope_paper_id and n.scope_paper_id!=a.paper_id:raise HTTPException(422,'不能跨论文关联本篇专属知识')
     if not s.get(SourceLink, (a.id, node_id)):
         s.add(SourceLink(anchor_id=a.id, node_id=node_id, created_at=now()))
     s.flush()
@@ -179,11 +198,12 @@ def save_annotation(s, ws, a, data):
         old = Annotation(id=uid(), anchor_id=a.id, version=0, created_at=now())
         s.add(old)
     old.color, old.label = data.color, data.label
+    old.category, old.provenance = data.category, data.provenance
     old.deleted, old.updated_at, old.version = False, now(), old.version + 1
     old.note_path = ws.write_note('annotation', old.id, old.version, data.markdown)
     s.flush()
     s.add(AnnotationRevision(id=uid(), annotation_id=old.id, version=old.version, note_path=old.note_path,
-                            snapshot=dumps({'color':old.color,'label':old.label}), created_at=now()))
+                            snapshot=dumps({'color':old.color,'label':old.label,'category':old.category,'provenance':old.provenance}), created_at=now()))
     s.flush()
     return old
 
@@ -213,6 +233,51 @@ def reading_router(ws):
     def source_create(data: AnchorInput):
         with ws.lock, ws.Session.begin() as s:
             return anchor_dict(s, ws, create_anchor(s, ws, data))
+
+    @r.post('/reading/annotate', status_code=201)
+    def annotate(data:AnnotateInput):
+        with ws.lock,ws.Session.begin() as s:
+            a=get_anchor(s,data.anchor_id) if data.anchor_id else create_anchor(s,ws,data.anchor)
+            if data.anchor_id:verify_file(ws,attachment_for(s,a.paper_id,a.attachment_id),a.pdf_sha256)
+            save_annotation(s,ws,a,data.annotation)
+            if data.add_to_note:link_source(s,a,a.paper_id)
+            return anchor_dict(s,ws,a)
+
+    @r.post('/papers/{paper_id}/knowledge',status_code=201)
+    def create_paper_knowledge(paper_id:str,data:NodeInput,global_node_id:str|None=None):
+        with ws.lock,ws.Session.begin() as s:
+            if get_node(s,paper_id).kind!='paper' or data.kind not in ['mathematics','algorithm']:
+                raise HTTPException(422,'本篇知识库支持数学和算法')
+            global_node=get_node(s,global_node_id) if global_node_id else None
+            if global_node and (global_node.scope_paper_id or global_node.kind!=data.kind):raise HTTPException(422,'需选择同类型的全局知识')
+            n=save_node(s,ws,data,scope_paper_id=paper_id)
+            add_relation(s,n.id,paper_id,'derived_from','本篇独立知识笔记')
+            if global_node:
+                add_relation(s,n.id,global_node.id,'related_to','从全局复制为本篇独立笔记')
+                for anchor in s.scalars(select(SourceAnchor).join(SourceLink,SourceLink.anchor_id==SourceAnchor.id).where(SourceLink.node_id==global_node.id,SourceAnchor.paper_id==paper_id,SourceAnchor.deleted==False)):
+                    link_source(s,anchor,n.id)
+            return node_dict(n,ws)
+
+    @r.post('/nodes/{node_id}/publish-global',status_code=201)
+    def publish_global(node_id:str,data:GlobalKnowledgeInput):
+        with ws.lock,ws.Session.begin() as s:
+            n=get_node(s,node_id);check_version(n,data.expected_version)
+            if not n.scope_paper_id or n.kind not in ['mathematics','algorithm']:
+                raise HTTPException(422,'请选择本篇数学或算法知识')
+            get_node(s,n.scope_paper_id)
+            target=get_node(s,data.target_id) if data.target_id else None
+            if target:
+                if target.scope_paper_id or target.kind!=n.kind:raise HTTPException(422,'需选择同类型的全局知识')
+                check_version(target,data.target_version)
+            value=NodeInput(**{k:v for k,v in node_dict(n,ws).items() if k in NodeInput.model_fields})
+            if target:value=merge_data(ws,target,value)
+            global_node=save_node(s,ws,value,target)
+            for link in s.scalars(select(SourceLink).where(SourceLink.node_id==n.id)):
+                anchor=s.get(SourceAnchor,link.anchor_id)
+                if anchor and not anchor.deleted:link_source(s,anchor,global_node.id)
+            add_relation(s,n.id,global_node.id,'related_to','本篇知识整理至全局，独立保留两份笔记')
+            add_relation(s,global_node.id,n.scope_paper_id,'derived_from','整理自本篇知识')
+            return node_dict(global_node,ws)
 
     @r.get('/sources/{anchor_id}')
     def source_resolve(anchor_id: str):
@@ -274,9 +339,10 @@ def reading_router(ws):
                     .order_by(SourceAnchor.created_at.desc()))]
 
     @r.post('/reading/candidates')
-    def capture_candidates(data: NodeInput):
+    def capture_candidates(data: NodeInput,paper_id:str|None=None):
         with ws.lock, ws.Session() as s:
-            matches = candidates(s, Entry(**data.model_dump(), key='capture'))
+            if paper_id and get_node(s,paper_id).kind!='paper':raise HTTPException(422,'需选择论文')
+            matches = candidates(s, Entry(**data.model_dump(), key='capture'),paper_id if data.kind in ['mathematics','algorithm'] else None)
             for n in matches:
                 n['review'] = state_dict(s.get(ReviewState, n['id'])) if n['kind'] == 'vocabulary' else None
                 n['sources'] = [anchor_dict(s, ws, a, False) for a in s.scalars(select(SourceAnchor)
@@ -287,6 +353,7 @@ def reading_router(ws):
     @r.post('/reading/capture', status_code=201)
     def capture(data: CaptureInput):
         with ws.lock, ws.Session.begin() as s:
+            if data.node.kind=='vocabulary':raise HTTPException(410,'科研英语已并入英语高亮批注，不再创建独立词汇')
             old = None
             if data.mode != 'new':
                 old = get_node(s, data.target_id)
@@ -294,6 +361,8 @@ def reading_router(ws):
                     raise HTTPException(422, '目标知识类型不同')
                 check_version(old, data.expected_version)
             a = get_anchor(s, data.anchor_id) if data.anchor_id else create_anchor(s, ws, data.anchor)
+            if old and data.node.kind in ['mathematics','algorithm'] and old.scope_paper_id!=a.paper_id:
+                raise HTTPException(422,'请在本篇知识库追加；全局整理在条目详情中操作')
             attachment = attachment_for(s, a.paper_id, a.attachment_id)
             if data.anchor_id:
                 verify_file(ws, attachment, a.pdf_sha256)
@@ -308,7 +377,7 @@ def reading_router(ws):
                 if old:
                     # Lifecycle and tags are edited in the ordinary detail view, not this quick form.
                     value = value.model_copy(update={'status':old.status,'tags':json.loads(old.tags_json)})
-            n = save_node(s, ws, value, old)
+            n = save_node(s, ws, value, old,scope_paper_id=a.paper_id if value.kind in ['mathematics','algorithm'] else None)
             link_source(s, a, n.id)
             add_relation(s, n.id, a.paper_id, 'inspired_by' if n.kind == 'idea' else 'derived_from', '阅读时收集', f'PDF 第 {a.page} 页 · {a.id}')
             if data.annotation:
@@ -329,7 +398,7 @@ def reading_router(ws):
             ids = set(s.scalars(select(SourceLink.node_id).where(SourceLink.anchor_id.in_([a.id for a in anchors]))))
             relations = list(s.scalars(select(Relation).where(or_(Relation.source == paper_id, Relation.target == paper_id))))
             ids.update(rel.target if rel.source == paper_id else rel.source for rel in relations)
-            nodes = list(s.scalars(select(Node).where(Node.id.in_(ids), Node.deleted == False)))
+            nodes = list(s.scalars(select(Node).where(or_(Node.id.in_(ids),Node.scope_paper_id==paper_id), Node.deleted == False,Node.kind!='vocabulary')))
             return {'sources': [anchor_dict(s, ws, a) for a in anchors], 'nodes': [node_dict(n) for n in nodes]}
 
     @r.post('/papers/{paper_id}/links')
@@ -337,6 +406,8 @@ def reading_router(ws):
         with ws.lock, ws.Session.begin() as s:
             if get_node(s, paper_id).kind != 'paper':
                 raise HTTPException(422, '需要论文条目')
+            target=get_node(s,data.node_id)
+            if target.scope_paper_id and target.scope_paper_id!=paper_id:raise HTTPException(422,'不能将另一篇论文的专属知识直接关联到本篇')
             add_relation(s, data.node_id, paper_id, 'related_to', '阅读面板手动关联')
             return {'linked': True}
 

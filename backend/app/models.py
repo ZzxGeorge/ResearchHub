@@ -17,6 +17,7 @@ class Node(Base):
     created_at = Column(String, nullable=False)
     updated_at = Column(String, nullable=False, index=True)
     deleted = Column(Boolean, nullable=False, default=False, index=True)
+    scope_paper_id = Column(String, ForeignKey('nodes.id'), nullable=True, index=True)
 
 class Revision(Base):
     __tablename__ = 'revisions'
@@ -121,6 +122,8 @@ class Annotation(Base):
     anchor_id = Column(String, ForeignKey('source_anchors.id'), nullable=False, unique=True)
     color = Column(String, nullable=False)
     label = Column(Text, nullable=False, default='')
+    category = Column(String, nullable=False, default='important')
+    provenance = Column(String, nullable=False, default='personal')
     note_path = Column(Text, nullable=False)
     version = Column(Integer, nullable=False, default=1)
     deleted = Column(Boolean, nullable=False, default=False)
