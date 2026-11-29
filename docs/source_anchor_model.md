@@ -22,7 +22,7 @@ v0.3.0 使用 Alembic `0003`（父版本 `0002`），保留既有统一 Node、�
 
 完整 JSON 导出新增 reading_data_version、source_anchors、source_links、annotations、annotation_revisions、paper_reading_states，包含批注正文和修订正文；ZIP 备份包含引用的所有文件。恢复检查校验和、外键、迁移版本及文件引用。JSON 导出是快照，不是 v1 总结导入格式；整库迁移使用 ZIP。
 
-论文笔记插入先保存/关联来源，再操作最新客户端正文，由现有 Node 乐观版本自动保存处理，不能用一次服务器旧正文覆盖用户未保存的编辑。阅读草稿用独立序列化写队列和本机缓存；离开页面前等待保存结果。多窗口同时修改论文笔记会触发版本冲突；阅读 UI 状态为单窗口使用的最后写入值，不支持多人协作。
+v0.4.1 不再插入论文大笔记；独立批注只更新自己的不可变 Markdown 修订，论文总结不变。旧摘录原样保留。阅读草稿用独立序列化写队列和本机缓存；离开页面前等待保存结果。多窗口同时修改论文笔记会触发版本冲突；阅读 UI 状态为单窗口使用的最后写入值，不支持多人协作。
 
 
 ## v0.4 迁移 0004 与知识范围
@@ -32,3 +32,13 @@ Node 增加可空 scope_paper_id 外键：NULL 是全局知识，论文 UUID 是
 Annotation 增加 category（important / english / mathematics / algorithm / conclusion / question / custom）与 provenance（paper / personal / ai / external），不依赖颜色来判断分类。旧分类按标签迁移，自定义标签不被强行改变。
 
 独立词汇模块按用户最新要求停用。0004 先沿用自动完整备份，再软删除旧词汇和仅服务于旧词汇的空位置标记，不删除 Markdown、修订、关系、PDF 或复习档案。旧 v1 词汇数组转成论文英语文字笔记；没有可靠选区时不伪造坐标。旧版关于词库/闪卡的说明仅描述历史数据，不代表 v0.4 的活动功能。
+
+## v0.4.1 独立窗口与 Hub 投影
+
+每个亮块继续对应原 SourceAnchor + Annotation。点击 PDF 侧标或 Hub 批注卡片打开同一 Markdown；保存使用 reading/annotate，先核验原 PDF，再检查 Annotation.expected_version，写入全新修订文件。不会创建第二个 Node 保存同一正文，也不会修改论文总结。add_to_note 仅作为旧客户端字段接受并忽略。
+
+GET /api/reading/library 读取有效论文、来源、批注和原有 Node，返回带 type 区分的联合视图，支持 kind / q / paper_id / origin / tag / status / since / until / sort / limit / offset。mathematics、algorithm、idea、question 批注进入对应库，其他非英语批注进入 notes；english 始终排除。实际论文 UUID 决定来源过滤，显示标题随论文更新；全局 Node 的已有 SourceLink 与本篇 scope 也用于来源标签。
+
+Annotation.category 增加 idea 取值，数据库字段原为字符串，无需迁移。旧独立知识条目、空批注、历史摘录都保留，不通过标题推断并合并。删除论文、批注或来源会隐藏相应投影，仍保留文件及历史。颜色和标签不决定知识库归属。
+
+源码位置在 react-markdown 的 HAST 插件中保留为 offset 范围；KaTeX 替换公式节点前保留外层范围，代码块使用围栏范围。预览点击选中对应源码块，源码点击滚动预览块；滚动限定在各自 pane 内。此定位不依赖比例估算，也不改变正文。

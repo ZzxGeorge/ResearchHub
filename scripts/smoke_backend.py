@@ -14,7 +14,8 @@ import uuid
 ROOT=Path(__file__).resolve().parents[1]
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--executable',type=Path,default=ROOT/'build/backend/ResearchHubBackend/ResearchHubBackend.exe');args=parser.parse_args()
-    directory=ROOT/'.test-workspaces'/('桌面后端-v040-'+uuid.uuid4().hex[:8]);directory.mkdir(parents=True,exist_ok=True)
+    version=json.loads((ROOT/'desktop/package.json').read_text())['version']
+    directory=ROOT/'.test-workspaces'/('桌面后端-v'+version.replace('.','')+'-'+uuid.uuid4().hex[:8]);directory.mkdir(parents=True,exist_ok=True)
     token=secrets.token_hex(32)
     env={k:v for k,v in os.environ.items() if k not in {'PYTHONPATH','PYTHONHOME','VIRTUAL_ENV','CONDA_PREFIX'}}
     env.update(PATH=os.environ.get('SystemRoot','C:\\Windows')+'\\System32',RESEARCH_HUB_WORKSPACE=str(directory/'科研资料'),RESEARCH_HUB_LOG_DIR=str(directory/'logs'),RESEARCH_HUB_DESKTOP_TOKEN=token,RESEARCH_HUB_INSTANCE='packaged-smoke')
@@ -61,6 +62,13 @@ def main():
         assert captured['node']['scope_paper_id']==paper['id']
         english=json.load(request('/api/reading/annotate',{'anchor':anchor,'annotation':{'category':'english','color':'#e6b58b','label':'英语批注','markdown':'Context explanation'}}))
         assert english['annotation']['category']=='english'
+        summary=json.load(request('/api/nodes/'+paper['id']))
+        independent=json.load(request('/api/reading/annotate',{'anchor':anchor,'annotation':{'category':'mathematics','markdown':'Independent frozen annotation'}}))
+        library=json.load(request('/api/reading/library?kind=mathematics&paper_id='+paper['id']))
+        assert any(item.get('source_id')==independent['id'] and item['excerpt']=='Independent frozen annotation' for item in library['items'])
+        assert not any(item.get('source_id')==english['id'] for item in json.load(request('/api/reading/library'))['items'])
+        after=json.load(request('/api/nodes/'+paper['id']))
+        assert (after['markdown'],after['version'])==(summary['markdown'],summary['version'])
         assert json.load(request('/api/nodes?kind=vocabulary'))['total']==0
         global_node=json.load(request('/api/nodes/'+captured['node']['id']+'/publish-global',{'expected_version':1}))
         assert global_node['scope_paper_id'] is None

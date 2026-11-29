@@ -13,7 +13,7 @@ from datetime import date
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Query
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select, func, text
+from sqlalchemy import select, func, text, or_
 from .workspace import Workspace, now, uid, dumps, sha
 from .models import Node, Relation, Attachment, Revision, ReviewState, ReviewLog, Category, ReadingPosition,Annotation,SourceAnchor
 from .schemas import NodeInput, NodeUpdate, ImportBundle, ImportCommit, RelationInput, ReviewInput, CategoryInput, MergeInput, KINDS, STATES
@@ -48,7 +48,7 @@ class ReadingStateInput(BaseModel):
 def create_app(workspace=None):
     ws = Workspace(Path(workspace or os.environ.get('RESEARCH_HUB_WORKSPACE',Path.home()/'.research-hub/workspace')))
     seed_categories(ws)
-    app = FastAPI(title='Research Hub',version='0.4.0')
+    app = FastAPI(title='Research Hub',version='0.4.1')
     app.state.workspace = ws
 
     @app.middleware('http')
@@ -94,10 +94,10 @@ def create_app(workspace=None):
         return JSONResponse({'detail':'操作失败，原有记录未被覆盖。请检查服务日志和工作空间文件权限。'},status_code=500)
 
     @app.get('/api/health')
-    def health(): return {'status':'ok','version':'0.4.0','instance':os.environ.get('RESEARCH_HUB_INSTANCE')}
+    def health(): return {'status':'ok','version':'0.4.1','instance':os.environ.get('RESEARCH_HUB_INSTANCE')}
 
     @app.get('/api/settings')
-    def settings(): return {'version':'0.4.0','workspace':str(ws.root),'data_format_version':'1.0','review_algorithm':'sm2-v1','states':STATES,'max_upload_mb':50,'backup_directory':str(Path(os.environ.get('RESEARCH_HUB_BACKUP_DIR',ws.root/'backups')).expanduser().resolve())}
+    def settings(): return {'version':'0.4.1','workspace':str(ws.root),'data_format_version':'1.0','review_algorithm':'sm2-v1','states':STATES,'max_upload_mb':50,'backup_directory':str(Path(os.environ.get('RESEARCH_HUB_BACKUP_DIR',ws.root/'backups')).expanduser().resolve())}
 
     @app.get('/api/dashboard')
     def dashboard():
@@ -109,7 +109,13 @@ def create_app(workspace=None):
             recent = sorted(nodes,key=lambda n:n.updated_at,reverse=True)
             annotations=s.scalar(select(func.count()).select_from(Annotation).join(SourceAnchor,Annotation.anchor_id==SourceAnchor.id).join(Node,Node.id==SourceAnchor.paper_id).where(Annotation.deleted==False,Node.deleted==False,SourceAnchor.deleted==False))
             local_count=s.scalar(select(func.count()).select_from(Node).where(Node.deleted==False,Node.scope_paper_id.in_(select(Node.id).where(Node.kind=='paper',Node.deleted==False).correlate(None))))
-            return {'counts':counts,'paper_status':status_counts,'due_vocabulary':due,'annotations':annotations,'paper_knowledge':local_count,'open_questions':sum(n.kind=='question' and n.status in ['open','in_progress'] for n in nodes),'recent':[node_dict(n) for n in recent[:8]],'papers':[node_dict(n) for n in recent if n.kind=='paper'][:5],'ideas':[node_dict(n) for n in recent if n.kind=='idea'][:4],'questions':[node_dict(n) for n in recent if n.kind=='question' and n.status in ['open','in_progress']][:5]}
+            library_counts={kind:0 for kind in ['notes','mathematics','algorithm','idea','question']}
+            visible_papers=select(Node.id).where(Node.kind=='paper',Node.deleted==False).correlate(None)
+            for n in s.scalars(select(Node).where(Node.deleted==False,Node.kind.in_(library_counts),or_(Node.scope_paper_id.is_(None),Node.scope_paper_id.in_(visible_papers)))):
+                library_counts[n.kind]+=1
+            annotation_counts=s.execute(select(Annotation.category,func.count()).join(SourceAnchor,Annotation.anchor_id==SourceAnchor.id).join(Node,Node.id==SourceAnchor.paper_id).where(Annotation.deleted==False,Annotation.category!='english',Node.deleted==False,SourceAnchor.deleted==False).group_by(Annotation.category)).all()
+            for category,count in annotation_counts:library_counts[category if category in library_counts else 'notes']+=count
+            return {'counts':counts,'library_counts':library_counts,'hub_annotations':sum(count for _,count in annotation_counts),'paper_status':status_counts,'due_vocabulary':due,'annotations':annotations,'paper_knowledge':local_count,'open_questions':sum(n.kind=='question' and n.status in ['open','in_progress'] for n in nodes),'recent':[node_dict(n) for n in recent[:8]],'papers':[node_dict(n) for n in recent if n.kind=='paper'][:5],'ideas':[node_dict(n) for n in recent if n.kind=='idea'][:4],'questions':[node_dict(n) for n in recent if n.kind=='question' and n.status in ['open','in_progress']][:5]}
 
     @app.get('/api/nodes')
     def list_nodes(q='', kind: str|None=None, tag: str|None=None, since: date|None=None, until: date|None=None, deleted:bool=False, limit: int=Query(100,ge=1,le=500), offset:int=Query(0,ge=0),sort='updated',status: str|None=None,year:int|None=None,importance:int|None=None,direction:str|None=None,incomplete:bool=False,paper_id:str|None=None,scope:str='global'):

@@ -1,12 +1,13 @@
 """Local reading provenance. Coordinates are PDF user-space points, never screen pixels."""
 import hashlib
 import json
+from datetime import date
 from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import Field, model_validator
 from sqlalchemy import select, or_
 from .models import SourceAnchor, SourceLink, Annotation, AnnotationRevision, PaperReadingState, Attachment, Node, Relation, ReviewState
-from .schemas import Strict, NodeInput, Entry
+from .schemas import Strict, NodeInput, Entry, normalize
 from .services import get_node, node_dict, save_node, check_version, merge_data, candidates, add_relation, state_dict
 from .workspace import uid, now, dumps
 
@@ -51,14 +52,14 @@ class AnnotationInput(Strict):
     label: str = Field(default='重要内容', max_length=200)
     markdown: str = Field(default='', max_length=500000)
     expected_version: int = Field(default=0, ge=0)
-    category: Literal['important','english','mathematics','algorithm','conclusion','question','custom'] = 'important'
+    category: Literal['important','english','mathematics','algorithm','conclusion','question','idea','custom'] = 'important'
     provenance: Literal['paper','personal','ai','external'] = 'personal'
 
 class AnnotateInput(Strict):
     anchor: AnchorInput | None = None
     anchor_id: str | None = None
     annotation: AnnotationInput
-    add_to_note: bool = False
+    add_to_note: bool = False  # Legacy client field, ignored since v0.4.1.
 
     @model_validator(mode='after')
     def valid(self):
@@ -219,6 +220,47 @@ def reading_export(s, ws):
 def reading_router(ws):
     r = APIRouter(prefix='/api')
 
+    @r.get('/reading/library')
+    def reading_library(kind:Literal['all','notes','mathematics','algorithm','idea','question']='all',
+                        q:str='',paper_id:str|None=None,origin:Literal['all','global','paper']='all',
+                        tag:str='',status:str='',sort:Literal['updated','title']='updated',since:date|None=None,until:date|None=None,
+                        limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0)):
+        """A projection of authoritative annotations and Nodes, never a second note copy."""
+        with ws.lock,ws.Session() as s:
+            papers={n.id:n for n in s.scalars(select(Node).where(Node.kind=='paper',Node.deleted==False))}
+            if paper_id and paper_id not in papers:raise HTTPException(404,'来源论文不存在或已在回收站')
+            anchors=list(s.scalars(select(SourceAnchor).where(SourceAnchor.deleted==False,SourceAnchor.paper_id.in_(papers))))
+            by_anchor={a.id:a for a in anchors}
+            node_papers={}
+            for link in s.scalars(select(SourceLink).where(SourceLink.anchor_id.in_(by_anchor))):
+                node_papers.setdefault(link.node_id,set()).add(by_anchor[link.anchor_id].paper_id)
+            items=[]
+            def sources(ids):return [{'id':pid,'title':papers[pid].title} for pid in sorted(ids) if pid in papers]
+            def matches(text,tags,pids,is_paper,item_status,updated):
+                return (not q or normalize(q) in normalize(text)) and (not tag or tag in tags) and (not status or status==item_status) and (not paper_id or paper_id in pids) and (origin=='all' or (origin=='paper')==is_paper) and (not since or updated>=str(since)) and (not until or updated<=str(until)+'T23:59:59.999999+00:00')
+            if kind!='notes':
+                for n in s.scalars(select(Node).where(Node.deleted==False,Node.kind.in_(['mathematics','algorithm','idea','question']))):
+                    if kind!='all' and n.kind!=kind:continue
+                    if n.scope_paper_id and n.scope_paper_id not in papers:continue
+                    pids=set(node_papers.get(n.id,[]))
+                    if n.scope_paper_id:pids.add(n.scope_paper_id)
+                    data=node_dict(n);text=ws.read_note(n.note_path)
+                    if not matches(n.title+' '+text+' '+n.tags_json+' '+n.metadata_json,data['tags'],pids,bool(pids),n.status,n.updated_at):continue
+                    items.append({**data,'type':'node','sources':sources(pids),'excerpt':text[:240]})
+            for annotation in s.scalars(select(Annotation).where(Annotation.deleted==False,Annotation.category!='english')):
+                a=by_anchor.get(annotation.anchor_id)
+                if not a:continue
+                category_kind=annotation.category if annotation.category in ['mathematics','algorithm','idea','question'] else 'notes'
+                if kind not in ['all',category_kind]:continue
+                text=ws.read_note(annotation.note_path);title=a.cleaned_text[:100];tags=[annotation.label] if annotation.label else []
+                if not matches(title+' '+a.context+' '+text+' '+annotation.label,tags,{a.paper_id},True,'annotation',annotation.updated_at):continue
+                items.append({'id':annotation.id,'type':'annotation','kind':category_kind,'source_id':a.id,'title':title,
+                              'category':annotation.category,'color':annotation.color,'label':annotation.label,'status':'annotation',
+                              'tags':tags,'sources':sources({a.paper_id}),'page':a.page,'version':annotation.version,
+                              'created_at':annotation.created_at,'updated_at':annotation.updated_at,'excerpt':text[:240]})
+            items.sort(key=(lambda item:normalize(item['title'])) if sort=='title' else (lambda item:item['updated_at']),reverse=sort!='title')
+            return {'items':items[offset:offset+limit],'total':len(items),'papers':sources(papers)}
+
     @r.get('/attachments/{attachment_id}/integrity')
     def attachment_integrity(attachment_id: str, sha256: str):
         with ws.lock, ws.Session() as s:
@@ -240,7 +282,6 @@ def reading_router(ws):
             a=get_anchor(s,data.anchor_id) if data.anchor_id else create_anchor(s,ws,data.anchor)
             if data.anchor_id:verify_file(ws,attachment_for(s,a.paper_id,a.attachment_id),a.pdf_sha256)
             save_annotation(s,ws,a,data.annotation)
-            if data.add_to_note:link_source(s,a,a.paper_id)
             return anchor_dict(s,ws,a)
 
     @r.post('/papers/{paper_id}/knowledge',status_code=201)

@@ -72,9 +72,9 @@ def test_english_is_annotation_and_important_unifies_note_source(client):
     assert client.get('/api/nodes?kind=vocabulary').json()['total']==0
     assert client.get('/api/reviews').json()==[]
     important=client.post('/api/reading/annotate',json={'anchor':data,'annotation':{'category':'important','color':'#e6cb73','label':'重要内容与笔记','markdown':'My understanding'},'add_to_note':True}).json()
-    assert important['annotation']['category']=='important' and important['nodes'][0]['id']==data['paper_id']
+    assert important['annotation']['category']=='important' and important['nodes']==[]
     assert client.get('/api/nodes/'+data['paper_id']).json()['markdown']=='Original note'
-    # Server records highlight+note source atomically; insertion operates on the latest client draft.
+    # Even a legacy insertion flag cannot modify or attach to the summary note.
     bad=client.post('/api/reading/annotate',json={'anchor_id':source['id'],'annotation':{'category':'english','expected_version':0,'markdown':'stale'}})
     assert bad.status_code==409
 

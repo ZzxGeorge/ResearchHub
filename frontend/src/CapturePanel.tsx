@@ -1,50 +1,33 @@
-import {useEffect,useState} from 'react';
+import {useRef,useState} from 'react';
 import {X,Copy,Save} from 'lucide-react';
-import {api,post} from './api';
-import {MetadataFields} from './MetadataFields';
-import {Markdown} from './Markdown';
-import {type CaptureDraft,type Source,captureNames,annotationCategories,promptModes,readingPrompt,sourceMarkdown} from './reading';
-import {type Node,type Category,templates} from './types';
+import {post} from './api';
+import {MarkdownEditor,type EditorMode} from './MarkdownEditor';
+import {type CaptureDraft,type Source,annotationCategories,annotationLibrary,promptModes,readingPrompt} from './reading';
+import {type Node,names} from './types';
 
-export function CapturePanel({draft,paperTitle,noteBody,categories,onUpdate,onClose,onDiscard,onBusy,onSaved,onInsert,onError}:{draft:CaptureDraft;paperTitle:string;noteBody:string;categories:Category[];onUpdate:(d:CaptureDraft)=>void;onClose:()=>void;onDiscard:()=>void;onBusy?:(busy:boolean)=>void;onSaved:(s:Source,n?:Node)=>void;onInsert:(text:string,heading:string)=>void;onError:(e:unknown)=>void}){
- const [matches,setMatches]=useState<Node[]>([]),[search,setSearch]=useState(''),[targets,setTargets]=useState<Node[]>([]),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[preview,setPreview]=useState(false);
- const knowledge=['mathematics','algorithm','idea','question'].includes(draft.action),scoped=['mathematics','algorithm'].includes(draft.action);
- const nodeData={kind:draft.action,title:draft.title,status:draft.status||undefined,tags:draft.tags,metadata:draft.metadata,markdown:draft.markdown};
- const change=(values:Partial<CaptureDraft>)=>onUpdate({...draft,...values});
- const paperQuery=scoped?'&paper_id='+draft.selection.paper_id:'';
- useEffect(()=>{if(!knowledge||!draft.title.trim()){setMatches([]);return;}let live=true;const t=setTimeout(()=>post<Node[]>('/reading/candidates'+(scoped?'?paper_id='+draft.selection.paper_id:''),nodeData).then(rows=>{if(live)setMatches(rows);}).catch(onError),300);return()=>{live=false;clearTimeout(t);};},[draft.title,draft.action]);
- useEffect(()=>{if(!knowledge)return;let live=true;const t=setTimeout(()=>api<{items:Node[]}>('/nodes?kind='+draft.action+paperQuery+'&q='+encodeURIComponent(search||draft.title)).then(r=>{if(live)setTargets(r.items||[]);}).catch(onError),300);return()=>{live=false;clearTimeout(t);};},[search,draft.action,draft.title]);
- async function choose(n:Node,mode:'append'|'edit'){
-  try{if(mode==='edit'){const full=await api<Node>('/nodes/'+n.id);change({target_id:n.id,target_version:full.version,mode,title:full.title,status:full.status,tags:full.tags,metadata:full.metadata,markdown:full.markdown||''});}
-  else change({target_id:n.id,target_version:n.version,mode});}catch(e){onError(e);}
- }
- function selectAction(action:CaptureDraft['action']){if(action==='english')change({action:'highlight',category:'english',color:'#e6b58b',label:'英语批注',add_to_note:false,mode:'new',target_id:''});else change({action,category:action==='highlight'?'important':draft.category,color:action==='highlight'?'#e6cb73':draft.color,label:action==='highlight'?'重要内容与笔记':draft.label,add_to_note:action==='highlight'&&!draft.anchor_id,mode:'new',target_id:''});}
- async function save(){setBusy(true);onBusy?.(true);setMessage('');try{
+export function CapturePanel({draft,paperTitle,linkedNodes=[],onOpen,onUpdate,onClose,onDiscard,onBusy,onSaved,onError}:{draft:CaptureDraft;paperTitle:string;linkedNodes?:Node[];onOpen?:(id:string)=>void;onUpdate:(d:CaptureDraft)=>void;onClose:()=>void;onDiscard:()=>void;onBusy?:(busy:boolean)=>void;onSaved:(s:Source)=>void;onError:(e:unknown)=>void}){
+ const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[mode,setMode]=useState<EditorMode>('split');
+ const saving=useRef(false);
+ const change=(values:Partial<CaptureDraft>)=>onUpdate({...draft,...values,add_to_note:false});
+ async function save(){if(saving.current)return;saving.current=true;setBusy(true);onBusy?.(true);setMessage('');try{
   if(draft.action==='prompt'){await navigator.clipboard.writeText(draft.prompt);setMessage('已复制，可粘贴到你的 ChatGPT 阅读对话。');return;}
   const sourceArg=draft.anchor_id?{anchor_id:draft.anchor_id}:{anchor:draft.selection};
-  if(!knowledge){
-   const source=await post<Source>('/reading/annotate',{...sourceArg,annotation:{color:draft.color,label:draft.label,category:draft.category||'important',provenance:draft.provenance,markdown:draft.markdown,expected_version:draft.annotation_version},add_to_note:!!draft.add_to_note});
-   if(draft.add_to_note)onInsert(sourceMarkdown(draft.selection,source.id,draft.markdown,draft.provenance),draft.insertion);
-   onSaved(source);
-  }else{
-   const category=draft.action==='mathematics'?'mathematics':draft.action==='algorithm'?'algorithm':'question';const preset=annotationCategories.find(c=>c[0]===category)!;
-   const result=await post<{source:Source;node:Node}>('/reading/capture',{...sourceArg,node:nodeData,mode:draft.mode,target_id:draft.target_id||null,expected_version:draft.target_version||null,provenance:draft.provenance,...(!draft.annotation_version?{annotation:{category,color:preset[2],label:preset[1],markdown:'',provenance:draft.provenance}}:{})});onSaved(result.source,result.node);
-  }
- }catch(e){onError(e);}finally{setBusy(false);onBusy?.(false);}}
- return <section className="capture-panel" aria-label="原文快速录入"><header><div><small>{paperTitle} · PDF 第 {draft.selection.page} 页</small><h3>{!knowledge&&draft.action!=='prompt'?(draft.category==='english'?'英语批注':'高亮与笔记'):captureNames[draft.action]}</h3></div><button className="icon-button" title="收起并保留草稿" disabled={busy} onClick={onClose}><X size={18}/></button></header>
- <div className="capture-scroll"><fieldset disabled={busy} className="capture-fields"><p className="muted small">草稿自动保留，原文定位绑定当前 PDF。数学与算法先保存在本篇，之后可整理至全局知识库。</p>
- <label>录入方式<select value={draft.action==='highlight'&&draft.category==='english'?'english':draft.action} onChange={e=>selectAction(e.target.value as CaptureDraft['action'])}>{Object.entries(captureNames).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
- <details className="source-extraction"><summary>核对原文 · 第 {[...new Set(draft.selection.rects.map(r=>r.page))].join('、')} 页</summary><fieldset disabled={!!draft.anchor_id}>{(['raw_text','cleaned_text','context','section','printed_page','notes'] as const).map((key,i)=><label key={key}>{['原始选文','清理后文本','上下文（可补充）','章节','印刷页码','来源说明'][i]}<textarea value={draft.selection[key]} onChange={e=>change({selection:{...draft.selection,[key]:e.target.value}})}/></label>)}</fieldset></details>
- {draft.action==='prompt'?<><label>提问模式<select value={draft.prompt_mode} onChange={e=>change({prompt_mode:e.target.value,prompt:readingPrompt(paperTitle,draft.selection,e.target.value)})}>{promptModes.map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><label>提问预览（可编辑）<textarea className="capture-body" value={draft.prompt} onChange={e=>change({prompt:e.target.value})}/></label><a href="https://chatgpt.com/" target="_blank" rel="noreferrer">在系统浏览器打开 ChatGPT</a><p className="muted small">仅复制文本，不会自动发送到已有对话。</p></>:<>
- {knowledge?<><label>名称 / 标题<input autoFocus value={draft.title} onChange={e=>change({title:e.target.value})}/></label>{matches.length>0&&<div className="duplicate-preview"><strong>{scoped?'本篇已有知识':'已有知识'} · 选择后追加或编辑</strong>{matches.map(n=><div key={n.id}><b>{n.title}</b><div className="actions"><button className="secondary" onClick={()=>choose(n,'append')}>追加原文与理解</button><button className="ghost" onClick={()=>choose(n,'edit')}>编辑已有条目</button></div></div>)}</div>}
- <details><summary>搜索{scoped?'本篇':'已有'}知识</summary><input aria-label="搜索已有知识" value={search} onChange={e=>setSearch(e.target.value)}/>{targets.map(n=><button className="source-search-result" key={n.id} onClick={()=>choose(n,'append')}>{n.title} · 追加</button>)}</details>
- <p className="capture-target">{draft.mode==='new'?(scoped?'新建本篇专属条目，不改动全局知识':'新建条目'):<>{draft.mode==='edit'?'编辑':'追加至'}已选条目 · v{draft.target_version}<button className="ghost" onClick={()=>change({mode:'new',target_id:'',target_version:0})}>改为新建</button></>}</p><MetadataFields kind={draft.action as Node['kind']} metadata={draft.metadata} categories={categories} onChange={(k,v)=>change({metadata:{...draft.metadata,[k]:v}})}/></>:<>
- <label>批注分类<select value={draft.category||'important'} onChange={e=>{const preset=annotationCategories.find(c=>c[0]===e.target.value)!;change({category:preset[0],label:preset[1],color:preset[2],add_to_note:preset[0]==='important'&&!draft.anchor_id});}}>{annotationCategories.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
- <label>高亮颜色<div className="highlight-palette">{annotationCategories.slice(0,-1).map(([key,label,color])=><button key={key} title={label} aria-label={label} style={{background:color}} className={draft.category===key?'selected':''} onClick={()=>change({category:key,color,label,add_to_note:key==='important'&&!draft.anchor_id})}/>)}<input aria-label="自定义高亮颜色" type="color" value={draft.color} onChange={e=>change({color:e.target.value})}/></div></label><label>批注标签<input value={draft.label} onChange={e=>change({label:e.target.value})}/></label>
- {draft.category==='english'&&<p className="notice small">词义、语境和解释直接记录在本处批注中，不创建词汇卡片或复习计划。</p>}
- <label className="checkbox-line"><input type="checkbox" checked={!!draft.add_to_note} onChange={e=>change({add_to_note:e.target.checked})}/>同时摘录到论文笔记（保留现有正文）</label>{draft.add_to_note&&<label>插入位置<select value={draft.insertion} onChange={e=>change({insertion:e.target.value})}><option value="cursor">笔记最后光标位置</option>{noteBody.split('\n').filter(line=>/^#{1,6}\s/.test(line)).map((line,i)=><option key={i} value={line}>{line.replace(/^#+\s/,'')}</option>)}</select></label>}</>}
- <label>内容来源<select value={draft.provenance} onChange={e=>change({provenance:e.target.value as CaptureDraft['provenance']})}><option value="personal">个人笔记 / 我的理解</option><option value="ai">AI 辅助解释</option><option value="paper">论文原文</option><option value="external">外部参考</option></select></label><label>{knowledge?'解释 / 个人理解 / AI 回答（Markdown / LaTeX）':'批注 / 词义 / 理解（Markdown / LaTeX）'}<textarea className="capture-body" value={draft.markdown} onChange={e=>change({markdown:e.target.value})}/></label>
- {knowledge&&<button className="ghost" onClick={()=>change({markdown:draft.markdown+'\n'+templates[draft.action as Node['kind']]})}>插入知识模板</button>}<button className="ghost" onClick={()=>setPreview(!preview)}>{preview?'收起预览':'预览 Markdown'}</button>{preview&&<Markdown text={draft.markdown}/>}</>}
+  const source=await post<Source>('/reading/annotate',{...sourceArg,annotation:{color:draft.color,label:draft.label,category:draft.category||'important',provenance:draft.provenance,markdown:draft.markdown,expected_version:draft.annotation_version}});
+  onSaved(source);
+ }catch(e){onError(e);}finally{saving.current=false;setBusy(false);onBusy?.(false);}}
+ return <section role="dialog" aria-modal="false" className="capture-panel annotation-window" aria-label="独立 Markdown 批注窗" onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='s'){e.preventDefault();e.stopPropagation();void save();}if(e.key==='Escape'&&!busy){e.stopPropagation();onClose();}}}><header><div><small>{paperTitle} · PDF 第 {draft.selection.page} 页</small><h3>{draft.action==='prompt'?'ChatGPT 提问':draft.category==='english'?'英语批注':'独立 Markdown 笔记'}</h3></div><button className="icon-button" title="收起并保留草稿" disabled={busy} onClick={onClose}><X size={18}/></button></header>
+ <div className="capture-scroll"><fieldset disabled={busy} className="capture-fields">
+ <p className="muted small">{draft.action==='prompt'?'仅复制提问，由你决定发送。':'保存到：'+annotationLibrary(draft.category)+(draft.category==='english'?'':' · 自动标记论文来源')+'。独立保存，不写入论文总结。草稿自动保留。'}</p>
+ <details className="source-extraction"><summary>原文 · 第 {[...new Set(draft.selection.rects.map(r=>r.page))].join('、')} 页</summary><blockquote>{draft.selection.raw_text}</blockquote>{draft.selection.context&&<p>{draft.selection.context}</p>}{draft.anchor_id&&<p className="small muted">原文坐标与文件版本保留。</p>}</details>
+ {linkedNodes.length>0&&onOpen&&<details><summary>关联的独立知识笔记</summary>{linkedNodes.filter(n=>n.kind!=='paper'&&n.kind!=='vocabulary').map(n=><button key={n.id} className="ghost" disabled={busy} onClick={()=>onOpen(n.id)}>{n.title} · {names[n.kind]}</button>)}</details>}
+ {draft.action==='prompt'?<><label>提问模式<select value={draft.prompt_mode} onChange={e=>change({prompt_mode:e.target.value,prompt:readingPrompt(paperTitle,draft.selection,e.target.value)})}>{promptModes.map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label><label>提问预览（可编辑）<textarea className="capture-body" value={draft.prompt} onChange={e=>change({prompt:e.target.value})}/></label><a href="https://chatgpt.com/" target="_blank" rel="noreferrer">在系统浏览器打开 ChatGPT</a></>:<>
+ <div className="annotation-options"><label>批注分类<select value={draft.category||'important'} onChange={e=>{const preset=annotationCategories.find(c=>c[0]===e.target.value)!;change({category:preset[0],label:preset[1]});}}>{annotationCategories.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label><label>高亮颜色<input aria-label="自定义高亮颜色" type="color" value={draft.color} onChange={e=>change({color:e.target.value})}/></label></div>
+ <label>批注标签<input value={draft.label} onChange={e=>change({label:e.target.value})}/></label>
+ <label>内容来源<select value={draft.provenance} onChange={e=>change({provenance:e.target.value as CaptureDraft['provenance']})}><option value="personal">个人笔记 / 我的理解</option><option value="ai">AI 辅助解释</option><option value="paper">论文原文</option><option value="external">外部参考</option></select></label>
+ <div className="editor-toolbar"><strong>Markdown / LaTeX</strong><div className="segmented">{([['edit','源码'],['split','分栏'],['preview','预览']] as const).map(([key,label])=><button key={key} className={mode===key?'active':''} onClick={()=>setMode(key)}>{label}</button>)}</div></div>
+ <MarkdownEditor label="批注 Markdown 编辑器" value={draft.markdown} onChange={markdown=>change({markdown})} mode={mode}/>
+ <p className="small muted">分栏时 Ctrl+左键点击，在源码与预览之间定位段落。</p>
+ </>}
  {message&&<p role="status" className="notice">{message}</p>}</fieldset></div>
- <footer><button className="ghost" disabled={busy} onClick={onClose}>收起草稿</button><button className="ghost" disabled={busy} onClick={()=>{if(confirm('舍弃当前快速录入草稿？已保存内容保留。'))onDiscard();}}>舍弃草稿</button><button disabled={busy||(knowledge&&!draft.title.trim())} onClick={()=>void save()}>{draft.action==='prompt'?<Copy size={15}/>:<Save size={15}/>} {busy?'保存中…':draft.action==='prompt'?'复制提问':draft.add_to_note?'保存高亮与笔记':'保存'}</button></footer></section>;
+ <footer><button className="ghost" disabled={busy} onClick={onClose}>收起草稿</button><button className="ghost" disabled={busy} onClick={()=>{if(confirm('舍弃当前批注草稿？已保存内容保留。'))onDiscard();}}>舍弃草稿</button><button disabled={busy} onClick={()=>void save()}>{draft.action==='prompt'?<Copy size={15}/>:<Save size={15}/>} {busy?'保存中…':draft.action==='prompt'?'复制提问':'保存批注'}</button></footer></section>;
 }

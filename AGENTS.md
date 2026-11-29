@@ -50,3 +50,11 @@ Mathematics and algorithms have global Nodes (scope_paper_id NULL) plus independ
 Keep annotation categories independent from customizable colors and labels; provenance must distinguish paper/personal/AI/external. Important-note capture records the source/highlight atomically and inserts into the latest client note draft. Existing global math/algorithm data and links are retained; copying to local scope is explicit.
 
 Additional acceptance: backend/tests/test_v040_upgrade.py verifies actual v0.3 backups/archives. Current tests: backend 38, frontend 17, desktop policy 3. Tests use public isolated data; actual authorized word cleanup is a separate upgrade after verification. Never seed or experiment in the user's workspace.
+
+## Annotation windows v0.4.1 (supersedes summary insertion)
+
+Every PDF highlight has its own authoritative Annotation Markdown window. New highlights NEVER append quotes or explanations to the paper summary, even for important notes. Preserve existing summary content and historical excerpts; do not automatically split or delete them. Normalize old capture drafts with add_to_note=false while retaining text and structured fields. Clicking the same anchor must recover its pending draft instead of replacing it.
+
+Hub libraries project the same Annotation records: mathematics / algorithm / idea / question to the corresponding libraries; important / conclusion / custom to Reading Notes. English stays paper-only. Never duplicate annotation bodies into a second Node just for listing. Retain pre-existing global/scoped Nodes and links, including old capture-created long notes. Source labels and filters use actual paper UUIDs; no title-based inference. Parent-paper and annotation soft deletion hide projections without deleting Markdown or revisions.
+
+Markdown editor panes scroll independently with overscroll containment. Ctrl+left-click navigation uses actual parser source ranges, including math/code blocks, and must not overwrite text or scroll the outer page. This version keeps schema 0004 and interchange v1 unchanged. Additional checks: backend/tests/test_reading_library.py, frontend/tests/editor-navigation.test.tsx, frontend/tests/knowledge-library.test.tsx. Current totals: backend 42, frontend 25, desktop policy 3. Browser and installed Electron checks remain separate; use isolated public fixtures only.

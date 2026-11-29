@@ -1,0 +1,26 @@
+/* Each Markdown pane owns its scrolling; the wheel stays within that pane. */
+.editor.markdown-editor{height:68vh;max-height:900px;min-height:320px;overflow:hidden;grid-template-rows:minmax(0,1fr)}
+.markdown-editor>textarea,.markdown-editor>.markdown-preview{height:100%;min-height:0!important;min-width:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.markdown-editor>.markdown-preview{padding:22px 23px;background:var(--panel);position:relative}
+.markdown-editor .markdown{padding:0;overflow:visible}
+.markdown-editor>textarea{resize:none}
+.with-pdf .markdown-editor.split{grid-template-rows:minmax(0,1fr) minmax(0,1fr)}
+.source-location{outline:2px solid var(--accent);outline-offset:5px;background:var(--accent-soft);border-radius:3px}
+.annotation-window{width:min(660px,calc(100vw - 36px));top:90px;bottom:28px}
+.annotation-window .markdown-editor{height:42vh;min-height:250px;max-height:500px}
+.annotation-window .markdown-editor.split{grid-template-columns:1fr 1fr;grid-template-rows:minmax(0,1fr)}
+.annotation-window .markdown-editor textarea{padding:15px;font-size:13px}
+.annotation-window .markdown-preview{padding:15px}
+.annotation-options{display:grid;grid-template-columns:1fr 110px;gap:12px;align-items:end}
+.annotation-options input[type=color]{height:38px}
+.annotation-window .source-extraction blockquote{white-space:pre-wrap;border-left:3px solid var(--accent);padding-left:12px;max-height:150px;overflow:auto}
+.annotation-window .editor-toolbar{font-size:12px;flex-wrap:wrap}
+.library-card{text-align:left;display:flex;flex-direction:column;gap:8px;cursor:default}
+.library-title{background:transparent;color:var(--text);padding:0;text-align:left;line-height:1.6;font-size:16px}
+.library-card h3,.library-card p{margin:0}
+.library-excerpt{white-space:pre-wrap;max-height:110px;overflow:hidden;color:var(--muted);font-size:12px;line-height:1.8}
+.source-tags button{background:var(--accent-soft);color:var(--accent);font-size:11px;padding:4px 7px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.library-card>.actions{margin-top:auto;flex-wrap:wrap;font-size:11px}
+.library-card .ghost{font-size:11px;padding:5px}
+@media(max-width:1250px){.markdown-editor.split{grid-template-rows:minmax(0,1fr) minmax(0,1fr)}}
+@media(max-width:600px){.annotation-window{right:8px;width:calc(100vw - 16px)}.annotation-window .markdown-editor.split{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) minmax(0,1fr)}}

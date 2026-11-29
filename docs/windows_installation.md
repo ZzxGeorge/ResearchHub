@@ -2,7 +2,7 @@
 
 ## 安装和启动
 
-双击 release/ResearchHub-Setup-0.4.0-x64.exe。默认当前用户安装到 `%LOCALAPPDATA%/Programs/Research Hub`，向导支持更改目录；提供桌面与开始菜单快捷方式、系统卸载入口。安装后双击 Research Hub，程序自动启动本地服务，不需要 Python / Node / PowerShell / 浏览器。
+双击 release/ResearchHub-Setup-0.4.1-x64.exe。默认当前用户安装到 `%LOCALAPPDATA%/Programs/Research Hub`，向导支持更改目录；提供桌面与开始菜单快捷方式、系统卸载入口。安装后双击 Research Hub，程序自动启动本地服务，不需要 Python / Node / PowerShell / 浏览器。
 
 本次安装包未签名，可能出现未知发布者 / SmartScreen 提示。由用户自行核验文件来源及 SHA256 后处理系统提示；不建议关闭系统安全功能。发行前可以接入自己的 Authenticode 证书重新签名。
 
@@ -36,10 +36,16 @@
 
 ## 验证范围
 
-当前实测为此 Windows 11 开发机。清洁 Windows、Windows 10、SmartScreen 实际放行流程、全部显示器 / DPI 组合仍需独立验证。详细结果见 verification-v020.md。
+当前实测为此 Windows 11 开发机。清洁 Windows、Windows 10、SmartScreen 实际放行流程、全部显示器 / DPI 组合仍需独立验证。当前版本的实际结果见 [v0.4.1 验收](verification-v041.md)。
 
 
 v0.3 增加迁移 0003；升级前自动备份全部知识库。文件结构与引用规则见 [来源与批注模型](source_anchor_model.md)，实际安装和桌面验证边界见 [v0.3 验收记录](verification-v030.md)。
 
 
 v0.4 迁移 0004 在自动备份后按本次要求清理旧词汇活动条目。新阅读流程见 [阅读指南](interactive_reading.md)，验证边界见 [v0.4 验收](verification-v040.md)。
+
+## v0.4.1 数据兼容
+
+本次没有新增数据库迁移，保留 0004 和全部旧文件。覆盖安装不拆分或删除已写入论文总结的摘录；新高亮只写独立批注。数学/算法等批注直接在 Hub 显示同一份内容，英语仍仅在论文中。
+
+本机安装版已验证 PDF 亮块打开、Markdown 编辑保存、Hub 同一批注与论文来源筛选；源码/预览双向定位及滚动边界在实际浏览器中验收。原生端的完整覆盖范围见当前验收记录。
